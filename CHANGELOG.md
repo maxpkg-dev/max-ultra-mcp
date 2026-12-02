@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.7.0 - 2026-12-02
+
+- Added: Installed tool APIs. Three new tools let the agent see which installed MaxPkg tools publish a `max-ultra-mcp-api.json` description for the selected 3ds Max, read one tool's operations, and call an operation with parameters checked by the server, without writing MaxScript. The folder scan runs in the background and is cached, so it does not slow the server.
+- Changed: The built-in Max Ultra MCP skill and server instructions tell the agent to check installed tool APIs before writing custom MaxScript and to show a dry run before a real scene change.
 - Changed: Release preparation follows the MaxPkg Packager 2.x project layout: packager settings, the changelog, the package icon and the standard install and uninstall windows live in the max-package folder.
 - Fixed: The MaxPkg packaging skill reads the official guidance from its current location in the MaxPkg repository and prepares projects for MaxPkg Packager 2.x, including its headless mode.
 

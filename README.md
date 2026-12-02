@@ -91,11 +91,12 @@ The agent starts by finding your open 3ds Max. With several open, it selects one
 - Run MaxScript text, files, macros, and Action Table commands.
 - Inspect, diagnose, and capture top-level or child UI only inside the selected `3dsmax.exe` process.
 - Validate and build a dimensioned house plan interpreted from an attached image.
+- Discover installed MaxPkg tools that publish an API (`max-ultra-mcp-api.json`) and call their operations with validated parameters, without writing MaxScript. See [Installed tool APIs](docs/TOOL_APIS.md).
 - Use unrestricted `max_execute` when a semantic tool does not exist yet.
 
 ### Tool profiles
 
-- `core`: connection, scene, objects, viewport, rendering, scripts, diagnostics, UI automation, and layers.
+- `core`: connection, scene, objects, viewport, rendering, scripts, diagnostics, UI automation, layers, and installed tool APIs.
 - `archviz`: core plus materials and structured floor-plan workflows.
 - `full`: archviz plus modifiers, import/export, and animation helpers.
 

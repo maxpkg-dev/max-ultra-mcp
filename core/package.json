@@ -1,6 +1,6 @@
 {
   "name": "max-ultra-mcp",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "private": true,
   "description": "3DGROUND Max Ultra MCP bridge for already-running 3ds Max instances",
   "main": "server.js",
@@ -9,7 +9,7 @@
     "daemon": "node server.js --daemon",
     "stdio": "node server.js --stdio",
     "diagnostics": "node cli.js",
-    "test": "node ../tests/smoke-test.js && node ../tests/v1-smoke-test.js && node ../tests/cli-integration-test.js && node ../tests/diagnostics-cli-test.js",
+    "test": "node ../tests/tool-apis-test.js && node ../tests/smoke-test.js && node ../tests/v1-smoke-test.js && node ../tests/cli-integration-test.js && node ../tests/diagnostics-cli-test.js",
     "test:diagnostics": "node ../tests/diagnostics-cli-test.js",
     "test:v1": "node ../tests/v1-smoke-test.js",
     "mock:2022": "node ../tests/helpers/mock-max-client.js 2022",

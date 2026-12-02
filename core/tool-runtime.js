@@ -19,6 +19,7 @@ const { generatePolygonMeshScript, validatePolygonMesh } = require("./polygon-me
 const { runUiAutomation } = require("./windows-ui");
 const { SkillStore } = require("./skill-store");
 const { invokeLayerTool } = require("./layers");
+const { invokeToolApiTool } = require("./tool-apis");
 
 const NOT_HANDLED = Symbol("NOT_HANDLED");
 
@@ -57,6 +58,9 @@ function activityLabelForTool(toolName, args = {}) {
     max_renderer_properties_get: "Inspect renderer properties",
     max_render_start: `Start ${args.mode || "production"} render`,
     max_render_settings_set: "Update render settings",
+    max_tool_apis_list: "List installed tool APIs",
+    max_tool_api_read: "Read installed tool API",
+    max_tool_api_call: sanitizeActivityDescription(`Call tool API operation ${String(args.operation || "").replace(/_/g, " ")}`) || "Call tool API operation",
   };
   if (labels[toolName]) return labels[toolName];
   return String(toolName || "Max operation")
@@ -288,6 +292,12 @@ async function invokeV1Tool(bridge, toolName, args = {}, session = bridge) {
     toolName, args, bridge, session, instance,
     revision: revisionFor(bridge, instance.instanceId),
     increment: () => incrementRevision(bridge, instance.instanceId),
+  });
+
+  if (toolName.startsWith("max_tool_api")) return invokeToolApiTool({
+    toolName, args, bridge, session, instance, publicInstance,
+    revision: revisionFor(bridge, instance.instanceId),
+    incrementRevision: () => incrementRevision(bridge, instance.instanceId),
   });
 
   if (toolName === "max_capabilities") {

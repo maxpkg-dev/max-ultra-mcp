@@ -13,6 +13,7 @@ core/skill-store.js
 core/layers.js
 core/layers.ms
 docs/LAYERS.md
+docs/TOOL_APIS.md
 skills/max-ultra-mcp/references/layers.md
 plugins/max-ultra-mcp/skills/max-ultra-mcp/references/layers.md
 core/skill-zip.js
@@ -88,6 +89,8 @@ core/server.js
 core/stdio-host.js
 core/tool-catalog.js
 core/tool-runtime.js
+core/tool-apis.js
+core/json-schema.js
 core/windows-ui.js
 core/windows-process.js
 skills/max-ultra-mcp/SKILL.md
