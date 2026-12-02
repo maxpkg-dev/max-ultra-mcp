@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.7.1 - 2026-12-02
+
+- Fixed: AI Client Setup shows "Restart required" only for the client that still runs a Max Ultra MCP server from before an update. Connecting Claude Code no longer leaves the Codex card asking for a restart, and the other way round, so both clients show MCP Ready side by side. A client connected again while it still runs the previous server now shows "Restart required" instead of "MCP Ready".
+
 ## 1.7.0 - 2026-12-02
 
 - Added: Installed tool APIs. Three new tools let the agent see which installed MaxPkg tools publish a `max-ultra-mcp-api.json` description for the selected 3ds Max, read one tool's operations, and call an operation with parameters checked by the server, without writing MaxScript. The folder scan runs in the background and is cached, so it does not slow the server.

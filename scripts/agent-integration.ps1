@@ -21,6 +21,7 @@ $env:PATH = $env:PATH + ';' + [Environment]::GetEnvironmentVariable('PATH','Mach
 $serverName = 'max-ultra-mcp'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $serverPath = Join-Path $projectRoot 'core\server.js'
+$script:outdatedStdioHostOwners = $null
 $statusCheckDeadlineUtc = [DateTime]::UtcNow.AddSeconds(15)
 $clientCommandTimeoutMilliseconds = 10000
 $nodeProbeTimeoutMilliseconds = 5000
@@ -348,20 +349,50 @@ function Resolve-ClientCommandPath([string]$ClientId, [string]$ExecutableName) {
     return $null
 }
 
-function Test-StdioHostRestartRequired {
-    if (-not (Test-Path -LiteralPath $serverPath -PathType Leaf)) { return $false }
+function Get-StdioHostOwner($Process, [hashtable]$ProcessesById) {
+    # The client that started a stdio server is found among its parent processes: codex.exe or the ChatGPT / Codex app for openai, claude.exe or the Claude app for claudeCode.
+    $current = $Process
+    for ($depth = 0; $depth -lt 12 -and $null -ne $current; $depth++) {
+        $parentId = [int]$current.ParentProcessId
+        if ($parentId -le 0 -or $parentId -eq [int]$current.ProcessId -or -not $ProcessesById.ContainsKey($parentId)) { break }
+        $parent = $ProcessesById[$parentId]
+        # A parent started after its child is a reused process id, not the real parent.
+        if ($parent.CreationDate -and $current.CreationDate -and ([DateTime]$parent.CreationDate) -gt ([DateTime]$current.CreationDate)) { break }
+        $name = [IO.Path]::GetFileNameWithoutExtension([string]$parent.Name)
+        if ($name -match '^(?i)(codex|chatgpt)') { return 'openai' }
+        if ($name -match '^(?i)claude') { return 'claudeCode' }
+        $current = $parent
+    }
+    return 'unknown'
+}
+
+function Get-OutdatedStdioHostOwners {
+    # Client ids whose running stdio server started before the current server.js was written. 'unknown' marks a server whose client could not be identified.
+    $owners = @{}
+    if (-not (Test-Path -LiteralPath $serverPath -PathType Leaf)) { return $owners }
     try {
         $serverWriteTimeUtc = (Get-Item -LiteralPath $serverPath).LastWriteTimeUtc
-        $stdioProcesses = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-            Where-Object {
-                $commandLine = [string]$_.CommandLine
-                -not [string]::IsNullOrWhiteSpace($commandLine) -and
-                    $commandLine.IndexOf($serverPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-                    $commandLine.IndexOf('--stdio', [StringComparison]::OrdinalIgnoreCase) -ge 0
-            })
-        return @($stdioProcesses | Where-Object { ([DateTime]$_.CreationDate).ToUniversalTime() -lt $serverWriteTimeUtc.AddSeconds(-2) }).Count -gt 0
+        $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+        $processesById = @{}
+        foreach ($process in $processes) { $processesById[[int]$process.ProcessId] = $process }
+        foreach ($process in $processes) {
+            if ([string]$process.Name -ne 'node.exe') { continue }
+            $commandLine = [string]$process.CommandLine
+            if ([string]::IsNullOrWhiteSpace($commandLine) -or
+                $commandLine.IndexOf($serverPath, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
+                $commandLine.IndexOf('--stdio', [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            if (([DateTime]$process.CreationDate).ToUniversalTime() -ge $serverWriteTimeUtc.AddSeconds(-2)) { continue }
+            $owners[(Get-StdioHostOwner $process $processesById)] = $true
+        }
     }
-    catch { return $false }
+    catch {}
+    return $owners
+}
+
+function Test-StdioHostRestartRequired([string]$ClientId) {
+    # Only the client that still runs an outdated server must restart; a server whose client is unknown counts for every client.
+    if ($null -eq $script:outdatedStdioHostOwners) { $script:outdatedStdioHostOwners = Get-OutdatedStdioHostOwners }
+    return $script:outdatedStdioHostOwners.ContainsKey($ClientId) -or $script:outdatedStdioHostOwners.ContainsKey('unknown')
 }
 
 function New-ClientCheckFailedStatus([string]$ClientId, [string]$DisplayName, [string]$CommandPath, [bool]$TimedOut) {
@@ -388,7 +419,7 @@ function Get-ClientStatus([string]$ClientId, [string]$DisplayName, [string]$Exec
                     $configuredWithoutCli = [bool](Select-String -LiteralPath $codexConfigPath -Pattern '^\s*\[mcp_servers\.(?:"max-ultra-mcp"|max-ultra-mcp)\]\s*$' -Quiet)
                 } catch {}
             }
-            $restartRequired = $configuredWithoutCli -and (Test-StdioHostRestartRequired)
+            $restartRequired = $configuredWithoutCli -and (Test-StdioHostRestartRequired $ClientId)
         }
         return @{
             Id = $ClientId
@@ -413,7 +444,7 @@ function Get-ClientStatus([string]$ClientId, [string]$DisplayName, [string]$Exec
         }
         $configured = $listProbe.Output -match '(?im)^\s*max-ultra-mcp(?:\s|$)'
     }
-    $restartRequired = $configured -and (Test-StdioHostRestartRequired)
+    $restartRequired = $configured -and (Test-StdioHostRestartRequired $ClientId)
     return @{
         Id = $ClientId
         DisplayName = $DisplayName
@@ -436,8 +467,9 @@ function Install-OpenAIClient([hashtable]$Status, [string]$NodePath, [DateTime]$
     Invoke-ExternalCommand $Status.CommandPath @('mcp','remove',$serverName) $DeadlineUtc $clientCommandTimeoutMilliseconds | Out-Null
     $install = Invoke-ExternalCommand $Status.CommandPath @('mcp','add',$serverName,'--env',"MAX_ULTRA_MCP_TOOL_PROFILE=$Profile",'--',$NodePath,$serverPath,'--stdio') $DeadlineUtc $clientCommandTimeoutMilliseconds
     $Status.Configured = -not $install.TimedOut -and -not $install.InvocationFailed -and $install.ExitCode -eq 0
-    $Status.State = if ($Status.Configured) { 'configured' } else { 'install_failed' }
-    $Status.Detail = if ($Status.Configured) { 'ChatGPT Desktop / Codex integration was installed.' } else { 'Installation failed. Run the client CLI manually for diagnostic output.' }
+    $restartRequired = $Status.Configured -and (Test-StdioHostRestartRequired $Status.Id)
+    $Status.State = if ($restartRequired) { 'restart_required' } elseif ($Status.Configured) { 'configured' } else { 'install_failed' }
+    $Status.Detail = if ($restartRequired) { 'ChatGPT Desktop / Codex integration was installed. Restart ChatGPT Desktop / Codex: it still runs the previous Max Ultra MCP server.' } elseif ($Status.Configured) { 'ChatGPT Desktop / Codex integration was installed.' } else { 'Installation failed. Run the client CLI manually for diagnostic output.' }
     return $Status
 }
 
@@ -452,8 +484,9 @@ function Install-ClaudeCodeClient([hashtable]$Status, [string]$NodePath, [DateTi
     Invoke-ExternalCommand $Status.CommandPath @('mcp','remove',$serverName,'--scope','user') $DeadlineUtc $clientCommandTimeoutMilliseconds | Out-Null
     $install = Invoke-ExternalCommand $Status.CommandPath @('mcp','add',$serverName,'--scope','user','--env',"MAX_ULTRA_MCP_TOOL_PROFILE=$Profile",'--',$NodePath,$serverPath,'--stdio') $DeadlineUtc $clientCommandTimeoutMilliseconds
     $Status.Configured = -not $install.TimedOut -and -not $install.InvocationFailed -and $install.ExitCode -eq 0
-    $Status.State = if ($Status.Configured) { 'configured' } else { 'install_failed' }
-    $Status.Detail = if ($Status.Configured) { 'Claude Code integration was installed for the current Windows user.' } else { 'Installation failed. Run the client CLI manually for diagnostic output.' }
+    $restartRequired = $Status.Configured -and (Test-StdioHostRestartRequired $Status.Id)
+    $Status.State = if ($restartRequired) { 'restart_required' } elseif ($Status.Configured) { 'configured' } else { 'install_failed' }
+    $Status.Detail = if ($restartRequired) { 'Claude Code integration was installed for the current Windows user. Restart Claude Code: it still runs the previous Max Ultra MCP server.' } elseif ($Status.Configured) { 'Claude Code integration was installed for the current Windows user.' } else { 'Installation failed. Run the client CLI manually for diagnostic output.' }
     return $Status
 }
 
