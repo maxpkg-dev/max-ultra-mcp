@@ -89,6 +89,7 @@ core/server.js
 core/stdio-host.js
 core/tool-catalog.js
 core/tool-runtime.js
+core/tool-listing.js
 core/tool-apis.js
 core/json-schema.js
 core/windows-ui.js

@@ -350,8 +350,40 @@ async function run() {
     assert.match(initialize.result.instructions, /3D program/);
     assert.match(initialize.result.instructions, /max_ui_diagnostics/);
 
+    // The default compact list keeps everyday tools and reaches the rest of the profile on demand.
+    assert.match(initialize.result.instructions, /max_tools_find/);
     const list = await rpc(hostA, { jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, archvizTools.length);
+    const listedNames = list.result.tools.map((entry) => entry.name);
+    assert.ok(list.result.tools.length < 25, `compact list has ${list.result.tools.length} tools`);
+    assert.ok(JSON.stringify(list.result.tools).length < JSON.stringify(archvizTools).length / 4);
+    for (const name of ["max_list_instances", "max_scene_summary", "max_execute", "max_capture_viewport", "max_tools_find", "max_tool_call"]) assert.ok(listedNames.includes(name), name);
+    assert.equal(listedNames.includes("max_layer_list"), false);
+    const fullHost = new StdioHost({ profile: "archviz", listMode: "full", client: clientA });
+    const fullList = await rpc(fullHost, { jsonrpc: "2.0", id: 21, method: "tools/list" });
+    assert.equal(fullList.result.tools.length, archvizTools.length);
+    const fullInitialize = await rpc(fullHost, { jsonrpc: "2.0", id: 22, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+    assert.doesNotMatch(fullInitialize.result.instructions, /max_tools_find/);
+
+    const findIndex = await rpc(hostA, { jsonrpc: "2.0", id: 23, method: "tools/call", params: { name: "max_tools_find", arguments: {} } });
+    assert.equal(findIndex.result.isError, false, JSON.stringify(findIndex.result.structuredContent));
+    const indexNames = findIndex.result.structuredContent.data.tools.map((entry) => entry.name);
+    assert.ok(indexNames.includes("max_layer_list"));
+    assert.equal(indexNames.includes("max_execute"), false);
+    assert.equal(findIndex.result.structuredContent.data.tools[0].inputSchema, undefined);
+    const findLayer = await rpc(hostA, { jsonrpc: "2.0", id: 24, method: "tools/call", params: { name: "max_tools_find", arguments: { query: "layer list" } } });
+    assert.equal(findLayer.result.structuredContent.data.tools[0].name, "max_layer_list");
+    assert.equal(typeof findLayer.result.structuredContent.data.tools[0].inputSchema, "object");
+    const findNames = await rpc(hostA, { jsonrpc: "2.0", id: 25, method: "tools/call", params: { name: "max_tools_find", arguments: { names: ["max_build_floor_plan", "max_not_a_tool"] } } });
+    assert.deepEqual(findNames.result.structuredContent.data.tools.map((entry) => entry.name), ["max_build_floor_plan"]);
+    assert.deepEqual(findNames.result.structuredContent.data.missing, ["max_not_a_tool"]);
+    const coreOnlyFind = await rpc(hostB, { jsonrpc: "2.0", id: 26, method: "tools/call", params: { name: "max_tools_find", arguments: { names: ["max_build_floor_plan"] } } });
+    assert.deepEqual(coreOnlyFind.result.structuredContent.data.missing, ["max_build_floor_plan"]);
+    const callUnknown = await rpc(hostA, { jsonrpc: "2.0", id: 27, method: "tools/call", params: { name: "max_tool_call", arguments: { name: "max_not_a_tool" } } });
+    assert.equal(callUnknown.error.code, -32602);
+    const callNoName = await rpc(hostA, { jsonrpc: "2.0", id: 28, method: "tools/call", params: { name: "max_tool_call", arguments: {} } });
+    assert.equal(callNoName.error.code, -32602);
+    const callBadArgs = await rpc(hostA, { jsonrpc: "2.0", id: 29, method: "tools/call", params: { name: "max_tool_call", arguments: { name: "max_layer_list", arguments: { unexpected: true } } } });
+    assert.equal(callBadArgs.error.code, -32602);
 
     const ambiguous = await rpc(hostA, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "max_health", arguments: {} } });
     assert.equal(ambiguous.result.isError, true);
@@ -373,6 +405,10 @@ async function run() {
 
     for (const [layerHost, expectedInstance] of [[hostA, "v1-max-2022"], [hostB, "v1-max-2027"]]) {
       const layerList = await rpc(layerHost, { jsonrpc: "2.0", id: 710, method: "tools/call", params: { name: "max_layer_list", arguments: { limit: 1 } } });
+      // The same tool reached through max_tool_call returns the same result.
+      const layerListViaCall = await rpc(layerHost, { jsonrpc: "2.0", id: 711, method: "tools/call", params: { name: "max_tool_call", arguments: { name: "max_layer_list", arguments: { limit: 1 } } } });
+      assert.equal(layerListViaCall.result.isError, layerList.result.isError, JSON.stringify(layerListViaCall.result.structuredContent));
+      assert.deepEqual(layerListViaCall.result.structuredContent.data, layerList.result.structuredContent.data);
       assert.equal(layerList.result.isError, false, JSON.stringify(layerList.result.structuredContent));
       assert.equal(layerList.result.structuredContent.data.layers[0].layer.instanceId, expectedInstance);
       assert.equal(layerList.result.structuredContent.sceneRevision, 1000);

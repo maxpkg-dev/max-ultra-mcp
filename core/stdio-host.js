@@ -13,6 +13,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { BridgeControlClient } = require("./bridge-control-client");
 const { getMcpTools, normalizeProfile } = require("./tool-catalog");
+const { CALL_TOOL, COMPACT_INSTRUCTIONS, FIND_TOOL, findTools, listedTools, normalizeListMode } = require("./tool-listing");
 const { SkillStore } = require("./skill-store");
 const { validateSchema } = require("./json-schema");
 const { version: SERVER_VERSION } = require("./package.json");
@@ -139,8 +140,10 @@ class StdioHost {
   constructor(options = {}) {
     this.skillStore = options.skillStore || new SkillStore();
     this.profile = normalizeProfile(options.profile || process.env.MAX_ULTRA_MCP_TOOL_PROFILE || "archviz");
-    this.tools = getMcpTools(this.profile);
-    this.toolByName = new Map(this.tools.map((entry) => [entry.name, entry]));
+    this.listMode = normalizeListMode(options.listMode || process.env.MAX_ULTRA_MCP_TOOL_LIST);
+    this.profileTools = getMcpTools(this.profile);
+    this.toolByName = new Map(this.profileTools.map((entry) => [entry.name, entry]));
+    this.tools = listedTools(this.profileTools, this.listMode);
     this.client = options.client || new BridgeControlClient({
       timeoutMs: Number(process.env.MAX_ULTRA_MCP_TIMEOUT_MS || 600000),
     });
@@ -199,7 +202,7 @@ class StdioHost {
           protocolVersion: message.params?.protocolVersion || "2025-06-18",
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "max-ultra-mcp", version: SERVER_VERSION },
-          instructions: INSTRUCTIONS,
+          instructions: this.listMode === "compact" ? INSTRUCTIONS + " " + COMPACT_INSTRUCTIONS : INSTRUCTIONS,
         };
       } else if (message.method === "ping") {
         response.result = {};
@@ -207,14 +210,22 @@ class StdioHost {
         response.result = { tools: this.tools };
       } else if (message.method === "tools/call") {
         const startedAt = Date.now();
-        const toolName = message.params?.name;
-        const definition = this.toolByName.get(toolName);
+        let toolName = message.params?.name;
+        let args = message.params?.arguments || {};
+        const discoveryTool = (name) => (this.listMode === "compact" ? this.tools.find((entry) => entry.name === name && (name === FIND_TOOL || name === CALL_TOOL)) : null);
+        if (toolName === CALL_TOOL && discoveryTool(CALL_TOOL)) {
+          validateSchema(args, discoveryTool(CALL_TOOL).inputSchema);
+          // Run the named tool exactly as if it had been called directly, including its own validation.
+          toolName = args.name;
+          args = args.arguments || {};
+        }
+        const definition = discoveryTool(FIND_TOOL)?.name === toolName ? discoveryTool(FIND_TOOL) : this.toolByName.get(toolName);
         if (!definition) throw new Error(`Tool '${toolName}' is not enabled in profile '${this.profile}'`);
-        const args = message.params?.arguments || {};
         validateSchema(args, definition.inputSchema);
         try {
           let data;
-          if (toolName === "max_skills_list") data = this.skillStore.list();
+          if (toolName === FIND_TOOL) data = findTools(this.profileTools, args);
+          else if (toolName === "max_skills_list") data = this.skillStore.list();
           else if (toolName === "max_skill_read") data = this.skillStore.read(args);
           else {
             await this.ensureConnected();
