@@ -34,6 +34,19 @@ def attached_images(prompt):
 EFFORT_LABELS = {"": "Auto", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max", "ultra": "Ultra"}
 
 
+# The model each Claude Code alias opened when this was written. The chat replaces an entry with the model the agent
+# reports at the start of a run, so the labels follow new releases without a code change.
+CLAUDE_ALIASES = {"fable": "claude-fable-5-2", "opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5"}
+
+
+def model_label(model_id):
+    """claude-opus-5-6 -> Opus 5.6; other names stay as they are."""
+    match = re.match(r"^claude-([a-z]+)-(\d+)-(\d+)", str(model_id or ""))
+    if not match:
+        return str(model_id or "")
+    return "{} {}.{}".format(match.group(1).title(), match.group(2), match.group(3))
+
+
 def codex_home():
     return os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("USERPROFILE", ""), ".codex")
 
@@ -181,7 +194,7 @@ class Adapter:
         raise NotImplementedError
 
     @classmethod
-    def models(cls):
+    def models(cls, resolved=None):
         """(value, label) pairs for the model picker; an empty value keeps the agent's own default."""
         return [("", "Auto")]
 
@@ -217,8 +230,11 @@ class ClaudeCode(Adapter):
         self.hidden = set()
 
     @classmethod
-    def models(cls):
-        return [("", "Auto"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
+    def models(cls, resolved=None):
+        """Aliases follow the newest release; the label names the version the alias opens."""
+        resolved = dict(CLAUDE_ALIASES, **(resolved or {}))
+        auto = model_label(resolved.get("")) if resolved.get("") else ""
+        return [("", "Auto (" + auto + ")" if auto else "Auto")] + [(alias, model_label(resolved[alias])) for alias in ("fable", "opus", "sonnet", "haiku")]
 
     @classmethod
     def efforts(cls, model):
@@ -290,7 +306,7 @@ class Codex(Adapter):
     install_url = "https://chatgpt.com/download/"
 
     @classmethod
-    def models(cls):
+    def models(cls, resolved=None):
         # Auto keeps Codex's own model, or the first one it lists when its configured model is app-only.
         return [("", "Auto")] + [(slug, label) for slug, label, _ in codex_models()]
 

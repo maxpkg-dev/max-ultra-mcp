@@ -300,6 +300,10 @@ def run():
         assert [view.options_bar.indexOf(widget) for widget in (view.model_picker, view.effort_picker, view.mic_button)] == [0, 1, 2]
         assert view.toolbar.indexOf(view.model_picker) < 0 and view.model_picker.height() == view.effort_picker.height() < view.picker.height()
         narrow = view.model_picker.width()
+        assert view.model_picker.itemText(view.model_picker.findData("fable")) == "Fable 5.2"
+        view.remember_model("opus", "claude-opus-6-0")
+        assert view.model_picker.itemText(view.model_picker.findData("opus")) == "Opus 6.0" and "resolved_claudeCode" in saved["chat"]
+        assert view.empty_hint.text().startswith("This built-in chat has fewer features than the Claude Code app")
         view.model_picker.setCurrentIndex(view.model_picker.findData("opus"))
         view.effort_picker.setCurrentIndex(view.effort_picker.findData("high"))
         assert view.model_picker.width() != narrow and view.model_picker.width() < 120

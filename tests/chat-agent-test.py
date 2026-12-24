@@ -143,6 +143,16 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([value for value, _ in OpenCode.models()], [""])
         self.assertEqual(OpenCode.efforts(""), [])
 
+    def test_claude_models_name_their_versions(self):
+        self.assertEqual(agents.model_label("claude-opus-5-6"), "Opus 5.6")
+        self.assertEqual(agents.model_label("gpt-6-luna"), "gpt-6-luna")
+        labels = dict(ClaudeCode.models())
+        self.assertEqual(labels["fable"], "Fable 5.2")
+        self.assertEqual(labels[""], "Auto")
+        labels = dict(ClaudeCode.models({"opus": "claude-opus-6-0", "": "claude-sonnet-5-6"}))
+        self.assertEqual(labels["opus"], "Opus 6.0")
+        self.assertEqual(labels[""], "Auto (Sonnet 5.6)")
+
     def test_codex_images_and_model(self):
         folder = Path(tempfile.mkdtemp())
         try:

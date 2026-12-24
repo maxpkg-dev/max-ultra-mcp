@@ -1454,6 +1454,12 @@ class ChatView(QtWidgets.QWidget):
         row.addLayout(grid, 4)
         row.addStretch(1)
         layout.addLayout(row)
+        # A quiet note under the suggestions: the agent's own app can do more than this compact chat.
+        self.empty_hint = QtWidgets.QLabel()
+        self.empty_hint.setAlignment(Qt.AlignCenter)
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.empty_hint)
         self.confirm = self.build_confirm()
         layout.addWidget(self.confirm)
         self.update_empty_text()
@@ -1492,6 +1498,7 @@ class ChatView(QtWidgets.QWidget):
     def update_empty_text(self):
         label = adapter_for(self.client_id).label
         themes.set_label(self.empty_label, link_text("Ask {} to work in this 3ds Max scene. It uses the Max Ultra MCP tools you connected in AI Client Setup.".format(label)))
+        self.empty_hint.setText("This built-in chat has fewer features than the {0} app. If you can use the {0} app, it works best there.".format(label))
 
     def open_link(self, address):
         if address == SETUP_LINK:
@@ -1535,6 +1542,30 @@ class ChatView(QtWidgets.QWidget):
             self.input.setPlainText(suggestion[1])
             self.send()
 
+    def resolved_models(self):
+        """The model each choice opened last time, as the agent reported it: shows versions in the picker."""
+        try:
+            data = json.loads(self.setting("resolved_" + self.client_id, "{}") or "{}")
+        except ValueError:
+            data = {}
+        return {str(key): str(value) for key, value in data.items()} if isinstance(data, dict) else {}
+
+    def remember_model(self, choice, model):
+        if not model:
+            return
+        resolved = self.resolved_models()
+        if resolved.get(choice) == model:
+            return
+        resolved[choice] = model
+        save = getattr(self.client, "save_setting", None)
+        if save:
+            save("chat", {"resolved_" + self.client_id: json.dumps(resolved, sort_keys=True)})
+        index = self.model_picker.findData(choice)
+        labels = dict(adapter_for(self.client_id).models(resolved))
+        if index >= 0 and choice in labels:
+            self.model_picker.setItemText(index, labels[choice])
+            self.model_picker.fit_width()
+
     def maybe_ask_support(self, message, elapsed):
         """A long reply did real work: ask for support under it, at most once an hour across restarts."""
         if elapsed < SUPPORT_AFTER_SECONDS:
@@ -1563,7 +1594,7 @@ class ChatView(QtWidgets.QWidget):
         adapter = adapter_for(self.client_id)
         self.filling = True
         self.model_picker.clear()
-        for value, label in adapter.models():
+        for value, label in adapter.models(self.resolved_models()):
             self.model_picker.addItem(label, value)
         model = self.setting("model_" + self.client_id, adapter.default_model())
         index = self.model_picker.findData(model)
@@ -1879,6 +1910,7 @@ class ChatView(QtWidgets.QWidget):
                 continue
             if kind == "session":
                 self.session = event["id"] or self.session
+                self.remember_model(getattr(run.adapter, "model", ""), event.get("model", ""))
             elif kind == "text":
                 message.add_text(event["text"])
                 message.set_running(True, "Writing...")
@@ -2000,6 +2032,7 @@ class ChatView(QtWidgets.QWidget):
         self.queue.set_points(self.points)
         self.attachments.set_points(self.points)
         set_font(self.empty_label, "QLabel { color:@muted_text; background:transparent; }", self.points)
+        set_font(self.empty_hint, "QLabel { color:@muted_text; background:transparent; }", self.points - 2)
         for chip in self.suggestions:
             set_font(chip, CHIP_STYLE.replace("%PADDING%", "12px"), self.points)
             # Fully rounded like the scene pills: the radius is half the height.
