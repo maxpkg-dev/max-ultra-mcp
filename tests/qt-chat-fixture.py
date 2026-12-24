@@ -196,6 +196,7 @@ def run():
         # A tiny panel gives the switch its own row and shrinks the chat type like the journal.
         assert panel.top_row.indexOf(panel.mode_switch) >= 0 and panel.status_row.indexOf(panel.hide_button) >= 0
         assert panel.mode_switch.chips["activity"].width() == panel.mode_switch.chips["chat"].width() and panel.mode_switch.height() == panel.ai.height()
+        assert all(panel.mode_switch.contentsRect().contains(chip.geometry()) for chip in panel.mode_switch.chips.values())
         assert view.points == 8 and all(segment.points == 8 for segment in view.findChildren(chat.MarkdownSegment) if segment.source and segment.isVisibleTo(view))
         view.new_chat()
         application.processEvents()

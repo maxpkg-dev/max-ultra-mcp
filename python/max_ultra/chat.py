@@ -809,10 +809,12 @@ class ModeSwitch(QtWidgets.QFrame):
         width = max(chip.sizeHint().width() for chip in self.chips.values())
         for chip in self.chips.values():
             chip.setFixedWidth(width)
-            chip.setFixedHeight(height - 4)
-        # The frame never gets narrower than its halves, so they cannot spill over its border.
+        # The halves fit inside the 1 px border and the inner margins on every side, so they never spill over the frame.
         margins = self.layout().contentsMargins()
-        self.setFixedWidth(2 * width + self.layout().spacing() + margins.left() + margins.right())
+        border = 1
+        for chip in self.chips.values():
+            chip.setFixedHeight(height - margins.top() - margins.bottom() - 2 * border)
+        self.setFixedWidth(2 * width + self.layout().spacing() + margins.left() + margins.right() + 2 * border)
 
 
 class ChatView(QtWidgets.QWidget):
