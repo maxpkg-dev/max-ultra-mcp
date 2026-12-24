@@ -1130,15 +1130,19 @@ class Panel(Window):
         self.ai_refresh = action(client.root, "refresh-cw", "Reconnect and Refresh AI Client Status", client.reconnect_and_refresh)
         self.ai_refresh.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.hide_button = action(client.root, "panel-top-close", "Hide Panel", client.hide_panel)
-        for button in (self.ai_refresh, self.hide_button):
-            button.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Preferred)
+        self.hide_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.ai_refresh.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Preferred)
+        # Resolved here: chat imports widgets for its shared controls.
+        from .chat import ChatView, ModeSwitch
+        self.mode_switch = ModeSwitch()
+        self.mode_switch.changed.connect(self.set_mode)
         top_row = QtWidgets.QHBoxLayout()
         self.top_row = top_row
         top_row.setSpacing(8)
         top_row.addWidget(self.ai, 1)
         top_row.addWidget(self.ai_refresh)
         top_row.addSpacing(12)
-        top_row.addWidget(self.hide_button)
+        top_row.addWidget(self.mode_switch)
         self.outer.addLayout(top_row)
         status_row = QtWidgets.QHBoxLayout()
         self.scene_label = ScenePills()
@@ -1146,17 +1150,10 @@ class Panel(Window):
         self.scene_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         self.scene_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         status_row.addWidget(self.scene_label, 1)
-        # Resolved here: chat imports widgets for its shared controls.
-        from .chat import ChatView, ModeSwitch
-        self.mode_switch = ModeSwitch()
-        self.mode_switch.changed.connect(self.set_mode)
-        status_row.addWidget(self.mode_switch)
+        # Hide Panel sits with the scene pills, away from the close button.
+        status_row.addWidget(self.hide_button)
         self.status_row = status_row
         self.outer.addLayout(status_row)
-        # A tiny panel has no room beside the scene pills; the switch moves here.
-        self.mode_row = QtWidgets.QHBoxLayout()
-        self.mode_row.setContentsMargins(0, 0, 0, 0)
-        self.outer.addLayout(self.mode_row)
         self.filters = QtWidgets.QWidget()
         filters = QtWidgets.QHBoxLayout(self.filters)
         filters.setContentsMargins(0, 0, 0, 0)
@@ -1317,7 +1314,6 @@ class Panel(Window):
             settings_width = max(24 if self.width() < 350 else 32, self.buttons[1].sizeHint().width())
             self.buttons[0].setFixedWidth(settings_width)
             self.buttons[1].setFixedWidth(settings_width)
-            self.hide_button.setToolButtonStyle(Qt.ToolButtonIconOnly if self.width() < 520 else Qt.ToolButtonTextBesideIcon)
             self.donate_button.setToolButtonStyle(Qt.ToolButtonIconOnly if self.width() < 400 else Qt.ToolButtonTextBesideIcon)
             self.about_button.setToolButtonStyle(self.donate_button.toolButtonStyle())
             footer_width = max(self.about_button.sizeHint().width(), self.donate_button.sizeHint().width())
@@ -1358,7 +1354,7 @@ class Panel(Window):
         self.actions.setSpacing(action_spacing)
         self.footer.setSpacing(spacing)
         button_size = 24 if tiny else 56 if extra_large else 44 if large else 32
-        for button in self.buttons + [self.ai, self.ai_refresh, self.hide_button, self.donate_button, self.about_button, self.latest]:
+        for button in self.buttons + [self.ai, self.ai_refresh, self.donate_button, self.about_button, self.latest]:
             button.setProperty('ultraCompact', tiny)
             button.setProperty('largeControls', large)
             button.setProperty('extraLargeControls', extra_large)
@@ -1384,11 +1380,13 @@ class Panel(Window):
         for label in (self.scene_label, self.support, self.storage_error):
             themes.set_style(label, 'font-size:{}pt;'.format(8 if tiny else 18 if extra_large else 14 if large else 11) + ('color:@storage_error;' if label is self.storage_error else ''))
         self.support.update_text()
-        self.mode_switch.set_compact(tiny or self.width() < 520, tiny)
-        row = self.mode_row if tiny else self.status_row
-        if row.indexOf(self.mode_switch) < 0:
-            (self.status_row if tiny else self.mode_row).removeWidget(self.mode_switch)
-            row.addWidget(self.mode_switch, 1 if tiny else 0)
+        self.mode_switch.set_size(button_size, 8 if tiny else 18 if extra_large else 14 if large else 11, tiny)
+        # A small square the height of the scene pills.
+        pill = self.scene_label.sizeHint().height()
+        themes.set_style(self.hide_button, "QToolButton { min-height:0; padding:0; border-radius:%dpx; }" % (pill // 2))
+        self.hide_button.setFixedSize(pill + 6, pill)
+        glyph = max(10, pill - 8)
+        self.hide_button.setIconSize(QtCore.QSize(glyph, glyph))
         self.chat.set_controls(button_size, 14 if tiny else 34 if extra_large else 26 if large else 20, tiny, large, extra_large)
         self.top_row.invalidate()
 

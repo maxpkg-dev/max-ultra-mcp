@@ -753,28 +753,42 @@ class ChatInput(QtWidgets.QPlainTextEdit):
             self.setFixedHeight(height)
 
 
-class ModeSwitch(QtWidgets.QWidget):
-    """Activity and Chat chips; the panel shows one of the two views below them."""
+MODE_STYLE = ("QFrame#modeSwitch { background:@recessed_background; border:1px solid @field_border; border-radius:%(radius)dpx; }"
+              " QFrame#modeSwitch QToolButton { background:transparent; border:none; border-radius:%(inner)dpx; padding:0px %(padding)dpx; color:@muted_text; font-size:%(size)dpt; }"
+              " QFrame#modeSwitch QToolButton:hover { color:@text; background:@button_hover; }"
+              " QFrame#modeSwitch QToolButton:checked { background:@selection_background; color:@selected_text; }"
+              " QFrame#modeSwitch QToolButton:focus { border:1px solid @focus_border; }")
+
+
+class ModeSwitch(QtWidgets.QFrame):
+    """One segmented control, Log and Chat as equal halves; the panel shows one of the two views below it."""
     changed = QtCore.Signal(str)
+    LABELS = {"activity": "Log", "chat": "Chat"}
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("modeSwitch")
         row = QtWidgets.QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
+        row.setContentsMargins(2, 2, 2, 2)
+        row.setSpacing(2)
         self.group = QtWidgets.QButtonGroup(self)
         self.group.setExclusive(True)
         self.chips = {}
-        for key, label in (("activity", "Activity"), ("chat", "Chat")):
-            chip = FilterChip(label)
-            chip.setAccessibleName("Show " + label)
+        for key, label in self.LABELS.items():
+            chip = QtWidgets.QToolButton()
+            chip.setText(label)
+            chip.setCheckable(True)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setAccessibleName("Show the activity log" if key == "activity" else "Show the chat")
             chip.setToolTip("Show the activity log" if key == "activity" else "Chat with your AI agent")
+            chip.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
             chip.clicked.connect(lambda checked=False, selected=key: self.select(selected, True))
             self.group.addButton(chip)
             self.chips[key] = chip
             row.addWidget(chip)
         self.mode = "activity"
         self.chips["activity"].setChecked(True)
+        self.set_size(32, 11, False)
 
     def select(self, mode, notify=False):
         mode = mode if mode in self.chips else "activity"
@@ -784,16 +798,17 @@ class ModeSwitch(QtWidgets.QWidget):
         if notify and changed:
             self.changed.emit(mode)
 
-    def set_compact(self, compact, tiny=False):
-        """Tiny panels put the switch on its own row, so both chips share the width at the panel's small type."""
-        self.layout().setSpacing(3 if tiny else 6)
+    def set_size(self, height, points, tiny):
+        """Same height as the panel's action buttons and type that follows the panel's size tier."""
+        themes.set_style(self, MODE_STYLE % {"radius": 4 if tiny else 7, "inner": 3 if tiny else 5, "padding": 5 if tiny else 14, "size": points})
+        self.setFixedHeight(height)
+        # Both halves get the width of the wider label.
         for chip in self.chips.values():
-            if tiny:
-                themes.set_style(chip, CHIP_STYLE.replace("%PADDING%", "4px").replace("border-radius:11px", "border-radius:8px").replace("padding:2px", "padding:0px").replace("min-height:18px", "min-height:14px").replace("QToolButton {", "QToolButton { font-size:8pt;", 1))
-                chip.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-            else:
-                chip.set_compact(compact)
-                chip.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+            chip.setMinimumWidth(0)
+            chip.ensurePolished()
+        width = max(chip.sizeHint().width() for chip in self.chips.values())
+        for chip in self.chips.values():
+            chip.setFixedWidth(width)
 
 
 class ChatView(QtWidgets.QWidget):

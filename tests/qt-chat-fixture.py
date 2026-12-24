@@ -194,14 +194,15 @@ def run():
         assert view.send_button.toolButtonStyle() == QtCore.Qt.ToolButtonIconOnly
         assert panel.mode_switch.isVisible() and panel.scene_label.isVisible()
         # A tiny panel gives the switch its own row and shrinks the chat type like the journal.
-        assert panel.mode_row.indexOf(panel.mode_switch) >= 0 and panel.status_row.indexOf(panel.mode_switch) < 0
+        assert panel.top_row.indexOf(panel.mode_switch) >= 0 and panel.status_row.indexOf(panel.hide_button) >= 0
+        assert panel.mode_switch.chips["activity"].width() == panel.mode_switch.chips["chat"].width() and panel.mode_switch.height() == panel.ai.height()
         assert view.points == 8 and all(segment.points == 8 for segment in view.findChildren(chat.MarkdownSegment) if segment.source and segment.isVisibleTo(view))
         view.new_chat()
         application.processEvents()
         assert view.suggestion_columns == 1 and view.input.placeholderText() == "Ask the agent"
         panel.resize(760, 860)
         application.processEvents()
-        assert panel.status_row.indexOf(panel.mode_switch) >= 0 and view.suggestion_columns == 2 and view.points == 11
+        assert panel.mode_switch.chips["activity"].text() == "Log" and view.suggestion_columns == 2 and view.points == 11
         panel.resize(300, 520)
         application.processEvents()
         assert not view.messages and view.session == "" and view.empty.isVisible()
