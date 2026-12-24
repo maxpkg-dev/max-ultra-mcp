@@ -12,6 +12,7 @@
 - Improved: Agents finish tasks in fewer steps. The AI client now sees about 20 everyday tools instead of the whole profile, so each request carries about 3,500 tokens of tool descriptions instead of about 19,000; every other tool stays available through two new tools, max_tools_find and max_tool_call. Set MAX_ULTRA_MCP_TOOL_LIST=full to list all tools again.
 - Improved: MaxScript calls are no longer rejected over a missing or generic activity name, which used to cost the agent an extra step. The call still appears in the activity log, under its own name or as Unnamed operation.
 - Improved: Replies are shorter. max_execute no longer repeats the full 3ds Max instance details on every call, and the reply text is compact JSON.
+- Improved: In a narrow Max Ultra MCP window the activity log hides the time and the category label, so each line shows more of the message. The line color still shows the category, and the tooltip shows the full line with time and category.
 
 ## 1.7.1 - 2026-12-02
 

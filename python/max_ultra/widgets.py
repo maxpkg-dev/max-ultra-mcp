@@ -887,6 +887,8 @@ class JournalModel(QtCore.QAbstractTableModel):
 class JournalDelegate(QtWidgets.QStyledItemDelegate):
     donateActivated = QtCore.Signal()
     point_size = 11
+    # A narrow window leaves the message only; the row tooltip still carries time and category.
+    compact = False
 
     def journal_font(self):
         return QtGui.QFont("Consolas", self.point_size)
@@ -957,23 +959,25 @@ class JournalDelegate(QtWidgets.QStyledItemDelegate):
         wrapped = self.parent().viewport().width() >= 600
         line_height = metrics.height() + 4 if wrapped else rect.height()
         baseline = rect.top() + (line_height + metrics.ascent() - metrics.descent()) // 2
-        timestamp = record[1][11:19]
         painter.setPen(color)
-        font.setBold(True)
-        font.setItalic(True)
-        painter.setFont(font)
-        painter.drawText(rect.left(), baseline, timestamp)
-        x = rect.left() + metrics.horizontalAdvance(timestamp) + 10
-        font.setItalic(False)
-        painter.setFont(font)
-        badge = "[ {} ]".format(record[2].lower())
-        badge_width = QtGui.QFontMetrics(font).horizontalAdvance(badge) + 8
-        inset = 1 if self.point_size < 11 else 2
-        badge_rect = QtCore.QRect(x, rect.top() + inset, badge_width, line_height - inset * 2)
-        painter.fillRect(badge_rect, color)
-        painter.setPen(QtGui.QColor(themes.style("@log_badge_text")))
-        painter.drawText(badge_rect, Qt.AlignCenter, badge)
-        x += badge_width + 8
+        x = rect.left()
+        if not (self.compact and not wrapped):
+            timestamp = record[1][11:19]
+            font.setBold(True)
+            font.setItalic(True)
+            painter.setFont(font)
+            painter.drawText(rect.left(), baseline, timestamp)
+            x = rect.left() + metrics.horizontalAdvance(timestamp) + 10
+            font.setItalic(False)
+            painter.setFont(font)
+            badge = "[ {} ]".format(record[2].lower())
+            badge_width = QtGui.QFontMetrics(font).horizontalAdvance(badge) + 8
+            inset = 1 if self.point_size < 11 else 2
+            badge_rect = QtCore.QRect(x, rect.top() + inset, badge_width, line_height - inset * 2)
+            painter.fillRect(badge_rect, color)
+            painter.setPen(QtGui.QColor(themes.style("@log_badge_text")))
+            painter.drawText(badge_rect, Qt.AlignCenter, badge)
+            x += badge_width + 8
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(color)
@@ -1396,6 +1400,10 @@ class Panel(Window):
         delegate = self.log.itemDelegate()
         if hasattr(self, "chat"):
             self.chat.set_points(point_size)
+        compact = self.width() < 420
+        if delegate.compact != compact:
+            delegate.compact = compact
+            self.log.viewport().update()
         padding = {8: 1, 9: 2, 10: 3, 11: 4, 14: 6, 18: 8}[point_size]
         row_height = QtGui.QFontMetrics(QtGui.QFont("Consolas", point_size)).height() + padding
         header = self.log.verticalHeader()
