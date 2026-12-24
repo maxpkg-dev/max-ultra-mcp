@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added: Use Local Models in AI Client Setup. A wide button switches the window between cloud agents (Codex, Claude Code, Antigravity) and local models, and remembers the choice. In local mode, OpenCode (through its CLI) and T3 Code (through its settings file) connect in one click with the core tool profile, and the window gives step-by-step setup for Ollama or LM Studio models, Strata and Orca. The server also accepts `--profile` and `--port` arguments for clients whose MCP settings have no environment block.
+- Added: A stock model packing skill. Name the stock site, and the agent picks that site's Model Packer preset, checks the selected model (textures, cameras, lights, smoothing, names, pivot, scale), collects only what the preset needs, and packs it with your installed 3DGROUND Model Packer through its own API. It can install or update Model Packer through MaxPkg after you agree, reopens your saved scene after packing, and checks the archive. Uploading to the stock site happens only after a separate yes and your own sign-in.
 
 ## 1.7.1 - 2026-12-02
 

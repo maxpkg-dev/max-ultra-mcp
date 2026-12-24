@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "title": "Max Ultra Stock Model Packing",
+  "description": "Check a finished model against a stock-site preset and pack it with the installed 3DGROUND Model Packer API.",
+  "version": "1.0.0",
+  "source": "Max Ultra MCP",
+  "author": "Lukianenko Vasyl",
+  "website": "https://3dground.net"
+}
