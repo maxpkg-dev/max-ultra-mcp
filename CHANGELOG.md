@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Improved: In a narrow Max Ultra MCP window the activity log hides the time and the category label, so each line shows more of the message. The line color still shows the category, and the tooltip shows the full line with time and category.
+
 ## 1.8.0 - 2026-12-24
 
 - Added: Use Local Models in AI Client Setup. A wide button switches the window between cloud agents (Codex, Claude Code, Antigravity) and local models, and remembers the choice. In local mode, OpenCode (through its CLI) and T3 Code (through its settings file) connect in one click with the core tool profile, and the window gives step-by-step setup for Ollama or LM Studio models, Strata and Orca. The server also accepts `--profile` and `--port` arguments for clients whose MCP settings have no environment block.
