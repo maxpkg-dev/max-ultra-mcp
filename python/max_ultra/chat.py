@@ -1300,7 +1300,8 @@ class ChatView(QtWidgets.QWidget):
         self.input.setPlaceholderText("Ask the agent" if tiny else "Ask the agent to work in this scene")
         # Inside the chat field the gaps match the panel's own outer margins for the same size tier.
         side, gap = (4, 3) if tiny else (16, 12) if extra_large else (12, 9) if large else (8, 6)
-        inner = 3 if tiny else 8 if extra_large else 6 if large else 4
+        # Send sits close to the message box border, like a button inside a field.
+        inner = 1 if tiny else 4 if extra_large else 3 if large else 2
         self.toolbar.setContentsMargins(side, gap, side, gap)
         self.toolbar.setSpacing(side)
         self.list.setContentsMargins(side, gap, side, gap)
