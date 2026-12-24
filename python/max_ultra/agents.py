@@ -46,11 +46,18 @@ def tool_detail(arguments):
             return ""
     if not isinstance(arguments, dict):
         return ""
-    for key in ("activity", "description", "name", "label", "query", "id"):
+    for key in ("activity", "description", "name", "label", "query", "url", "pattern", "id"):
         value = arguments.get(key)
         if isinstance(value, str) and value.strip():
             value = " ".join(value.split())
+            if key == "url":
+                value = re.sub(r"^https?://(www\.)?", "", value)
             return value if len(value) <= 80 else value[:77] + "..."
+    for key in ("file_path", "path", "notebook_path"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            # Only the last part of a path: full local paths stay out of the chat.
+            return re.split(r"[\\/]", value.rstrip("\\/"))[-1]
     return ""
 
 

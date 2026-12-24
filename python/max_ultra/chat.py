@@ -695,9 +695,13 @@ class AssistantMessage(QtWidgets.QWidget):
         return "\n\n".join(part.text for part in self.parts if isinstance(part, TextPart))
 
 
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+
+
 class UserMessage(QtWidgets.QWidget):
-    def __init__(self, text, parent=None):
+    def __init__(self, text, parent=None, files=()):
         super().__init__(parent)
+        self.files = [Path(path) for path in files or []]
         row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.addStretch(1)
@@ -706,6 +710,21 @@ class UserMessage(QtWidgets.QWidget):
         themes.set_style(self.bubble, BUBBLE_STYLE)
         inner = QtWidgets.QVBoxLayout(self.bubble)
         inner.setContentsMargins(11, 7, 11, 7)
+        # Attached pictures show as small previews above the text, like in the agent's own app.
+        self.previews = []
+        images = [path for path in self.files if path.suffix.lower() in IMAGE_SUFFIXES and path.is_file()]
+        if images:
+            strip = QtWidgets.QHBoxLayout()
+            strip.setSpacing(6)
+            for path in images:
+                preview = QtWidgets.QLabel()
+                preview.setToolTip(path.name)
+                preview.setStyleSheet("background:transparent")
+                preview.source = QtGui.QPixmap(str(path))
+                strip.addWidget(preview)
+                self.previews.append(preview)
+            strip.addStretch(1)
+            inner.addLayout(strip)
         self.label = QtWidgets.QLabel(text)
         self.label.setTextFormat(Qt.PlainText)
         self.label.setWordWrap(True)
@@ -717,6 +736,18 @@ class UserMessage(QtWidgets.QWidget):
         set_font(self.label, "QLabel { background:transparent; color:@text; }", points)
         limit = max(120, int(width * 0.8))
         natural = self.label.fontMetrics().boundingRect(0, 0, 100000, 1000, 0, self.label.text()).width() + 24
+        edge = max(48, round(points * 9))
+        shown = 0
+        for preview in self.previews:
+            if preview.source.isNull():
+                preview.hide()
+                continue
+            ratio = preview.devicePixelRatioF()
+            pixmap = preview.source.scaled(int(edge * 1.5 * ratio), int(edge * ratio), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pixmap.setDevicePixelRatio(ratio)
+            preview.setPixmap(pixmap)
+            shown += int(pixmap.width() / ratio) + 6
+        natural = max(natural, shown + 18)
         self.bubble.setFixedWidth(min(limit, natural))
 
 
@@ -856,6 +887,62 @@ class ModeSwitch(QtWidgets.QFrame):
 QUEUE_STYLE = "QFrame#chatQueue { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatQueue QLabel { background:transparent; }"
 
 
+class FlowLayout(QtWidgets.QLayout):
+    """Left-to-right rows that wrap, so pills never run past a narrow panel's edge."""
+    def __init__(self, parent=None, spacing=4):
+        super().__init__(parent)
+        self.items = []
+        self.gap = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self.items.append(item)
+
+    def count(self):
+        return len(self.items)
+
+    def itemAt(self, index):
+        return self.items[index] if 0 <= index < len(self.items) else None
+
+    def takeAt(self, index):
+        return self.items.pop(index) if 0 <= index < len(self.items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self.arrange(QtCore.QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self.arrange(rect, True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QtCore.QSize()
+        for item in self.items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def arrange(self, rect, apply):
+        x, y, line = rect.x(), rect.y(), 0
+        for item in self.items:
+            hint = item.sizeHint()
+            width = min(hint.width(), rect.width()) if rect.width() > 0 else hint.width()
+            if x > rect.x() and x + width > rect.right() + 1:
+                x, y, line = rect.x(), y + line + self.gap, 0
+            if apply:
+                item.setGeometry(QtCore.QRect(QtCore.QPoint(x, y), QtCore.QSize(width, hint.height())))
+            x += width + self.gap
+            line = max(line, hint.height())
+        return y + line - rect.y()
+
+
 class AttachmentBar(QtWidgets.QWidget):
     """Files that go with the next message, as removable pills above the message box."""
     changed = QtCore.Signal()
@@ -865,10 +952,8 @@ class AttachmentBar(QtWidgets.QWidget):
         self.root = root
         self.files = []
         self.points = 11
-        self.layout_ = QtWidgets.QHBoxLayout(self)
-        self.layout_.setContentsMargins(0, 0, 0, 0)
-        self.layout_.setSpacing(4)
-        self.layout_.addStretch(1)
+        self.layout_ = FlowLayout(self, 4)
+        self.chips = []
         self.hide()
 
     def add(self, path):
@@ -888,11 +973,11 @@ class AttachmentBar(QtWidgets.QWidget):
         return files
 
     def rebuild(self):
-        while self.layout_.count() > 1:
-            item = self.layout_.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
+        for chip in self.chips:
+            self.layout_.removeWidget(chip)
+            chip.hide()
+            chip.deleteLater()
+        self.chips = []
         for path in self.files:
             chip = QtWidgets.QToolButton()
             chip.setText(path.name)
@@ -903,15 +988,15 @@ class AttachmentBar(QtWidgets.QWidget):
             chip.setAccessibleName("Remove attachment " + path.name)
             chip.setCursor(Qt.PointingHandCursor)
             chip.clicked.connect(lambda checked=False, item=path: self.remove(item))
-            self.layout_.insertWidget(self.layout_.count() - 1, chip)
+            self.layout_.addWidget(chip)
+            self.chips.append(chip)
         self.setVisible(bool(self.files))
         self.set_points(self.points)
         self.changed.emit()
 
     def set_points(self, points):
         self.points = points
-        for index in range(self.layout_.count() - 1):
-            chip = self.layout_.itemAt(index).widget()
+        for chip in self.chips:
             height = max(16, round(points * 2.1))
             set_font(chip, "QToolButton { background:@recessed_background; border:1px solid @field_border; border-radius:%dpx; padding:0px %dpx; color:@text; min-height:0; }" % (height // 2, max(4, height // 3)), points - 1)
             chip.setFixedHeight(height)
@@ -1293,7 +1378,7 @@ class ChatView(QtWidgets.QWidget):
         entries = []
         for widget in self.messages:
             if isinstance(widget, UserMessage):
-                entries.append({"role": "user", "text": widget.label.text()})
+                entries.append({"role": "user", "text": widget.label.text(), "files": [str(path) for path in widget.files]})
             elif isinstance(widget, AssistantMessage):
                 parts = []
                 for part in widget.parts:
@@ -1331,7 +1416,7 @@ class ChatView(QtWidgets.QWidget):
                 continue
             role = entry.get("role")
             if role == "user":
-                user = UserMessage(str(entry.get("text", "")))
+                user = UserMessage(str(entry.get("text", "")), files=[str(path) for path in entry.get("files") or [] if isinstance(path, str)])
                 self.append(user)
             elif role == "assistant":
                 message = AssistantMessage(self.root, str(entry.get("label") or adapter_for(self.client_id).label), on_link=self.open_link)
@@ -1408,7 +1493,7 @@ class ChatView(QtWidgets.QWidget):
             return
         prompt = attachment_prompt(text or "Look at the attached files.", files)
         self.following = True
-        user = UserMessage(attachment_caption(text, files))
+        user = UserMessage(attachment_caption(text, files), files=files)
         self.append(user)
         user.set_limits(self.scroll.viewport().width() - 28, self.points)
         adapter_class = adapter_for(self.client_id)

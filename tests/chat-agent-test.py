@@ -130,6 +130,8 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(agents.tool_detail({"name": "x" * 200}).endswith("..."))
         self.assertEqual(agents.tool_detail('{"name": "Box"}'), "Box")
         self.assertEqual(agents.tool_detail("not json"), "")
+        self.assertEqual(agents.tool_detail({"url": "https://www.example.com/chair"}), "example.com/chair")
+        self.assertEqual(agents.tool_detail({"file_path": "C:\\Users\\someone\\Desktop\\chair.pdf"}), "chair.pdf")
 
 
 class RunTests(unittest.TestCase):

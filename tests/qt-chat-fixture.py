@@ -243,6 +243,7 @@ def run():
         assert prompt.startswith("Model this chair") and str(document) in prompt and str(pasted_file) in prompt
         bubble = [widget for widget in view.messages if isinstance(widget, chat.UserMessage)][-1]
         assert "chair-dimensions.pdf" in bubble.label.text() and str(folder) not in bubble.label.text()
+        assert len(bubble.previews) == 1 and bubble.previews[0].pixmap() is not None and not bubble.previews[0].pixmap().isNull()
         assert not view.attachments.files and not view.attachments.isVisible()
         pump(application, view)
         view.new_chat()
