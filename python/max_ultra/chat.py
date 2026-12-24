@@ -1024,7 +1024,7 @@ class ModeSwitch(QtWidgets.QFrame):
 SUPPORT_STYLE = "QFrame#chatSupport { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatSupport QLabel { background:transparent; }"
 # A support request follows a reply that ran this long, and appears at most once in this interval.
 SUPPORT_AFTER_SECONDS = 180
-SUPPORT_INTERVAL_SECONDS = 3600
+SUPPORT_INTERVAL_SECONDS = 900
 
 
 class SupportNote(QtWidgets.QFrame):
@@ -1567,7 +1567,7 @@ class ChatView(QtWidgets.QWidget):
             self.model_picker.fit_width()
 
     def maybe_ask_support(self, message, elapsed):
-        """A long reply did real work: ask for support under it, at most once an hour across restarts."""
+        """A long reply did real work: ask for support under it, at most once in 15 minutes across restarts."""
         if elapsed < SUPPORT_AFTER_SECONDS:
             return
         now = time.time()
