@@ -197,6 +197,28 @@ def run():
         steps = [part for part in replies[0].parts if isinstance(part, chat.ToolSteps)][0]
         assert all(clock.text().endswith(" s") for clock in steps.clocks.values())
         assert chat.format_seconds(72) == "1 min 12 s" and chat.format_tokens(1500) == "1.5k" and chat.format_cost(0.0004) == "<$0.001"
+        # A long reply asks for support once, with the orange Donate button; a short one or a second one within the hour does not.
+        donated = []
+        client.donate = lambda: donated.append(True)
+        stored_support = {}
+        original_setting = view.setting
+        view.setting = lambda key, default="": stored_support.get(key, default) if key == "supportShownAt" else original_setting(key, default)
+        original_save = client.save_setting
+        client.save_setting = lambda section, values: stored_support.update(values) or original_save(section, values)
+        chat.SUPPORT_AFTER_SECONDS = 0
+        try:
+            for attempt in range(2):
+                view.input.setPlainText("Long task " + str(attempt))
+                view.send_or_stop()
+                pump(application, view)
+            notes = [part for widget in view.messages if isinstance(widget, chat.AssistantMessage) for part in widget.parts if isinstance(part, chat.SupportNote)]
+            assert len(notes) == 1 and "support" in notes[0].label.text() and "supportShownAt" in stored_support
+            notes[0].button.click()
+            assert donated == [True]
+        finally:
+            chat.SUPPORT_AFTER_SECONDS = 180
+            view.setting = original_setting
+            client.save_setting = original_save
         # The conversation survives a restart: a new chat view shows it and resumes the same agent session.
         saved_session = view.session
         saved_count = len(view.messages)

@@ -9,6 +9,7 @@
 - Added: Codex in the chat also gets live web search, automatic review of approvals and attached pictures. The command-line Codex that comes with the Codex desktop app is found automatically, and a model that only the desktop app may use is replaced with one Codex lists for the command line.
 - Added: Each chat reply ends with how long it took, the tokens it used and, for Claude Code, its price in US dollars at API rates; from the second priced reply the line also shows the chat total. Every tool step shows its own time. The chat agent is told to read the matching Max Ultra MCP skill before work of several steps.
 - Added: Small model and effort pickers under the chat message box, next to the microphone, each as wide as its text. Auto, the default model, keeps the agent's own choice; for Codex it falls back to the first model Codex lists when its configured model is app-only. Claude Code offers its model aliases and effort levels, Codex its command-line models with High effort by default. The choice is remembered for each agent.
+- Added: After a chat reply that ran three minutes or longer, a short request to support the project with an orange Donate button appears under it, at most once an hour.
 - Changed: Hide Panel is a small button at the end of the scene details row, away from the close button.
 
 ## 1.8.0 - 2026-12-24

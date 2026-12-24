@@ -13,7 +13,7 @@ import time
 
 from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
-from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE
+from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE, DONATE_STYLE
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
 from .agents import ADAPTERS, ATTACHMENT_HEADER, EFFORT_LABELS, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
 
@@ -787,6 +787,13 @@ class AssistantMessage(QtWidgets.QWidget):
         self.insert(banner)
         return banner
 
+    def add_support(self, seconds, on_donate):
+        note = SupportNote(self.root, seconds, on_donate)
+        note.set_points(self.points)
+        self.parts.append(note)
+        self.layout_.addWidget(note)
+        return note
+
     def add_note(self, text):
         note = QtWidgets.QLabel(text)
         note.setTextFormat(Qt.PlainText)
@@ -817,6 +824,8 @@ class AssistantMessage(QtWidgets.QWidget):
             elif isinstance(part, ToolSteps) and force:
                 part.set_points(points)
                 part.refresh_icons()
+            elif isinstance(part, SupportNote) and force:
+                part.set_points(points)
         self.dirty.clear()
 
     def plain_text(self):
@@ -1010,6 +1019,41 @@ class ModeSwitch(QtWidgets.QFrame):
         for chip in self.chips.values():
             chip.setFixedSize(width, height - 2 * (margin + border))
         self.setFixedWidth(2 * width + margin * 3 + 2 * border)
+
+
+SUPPORT_STYLE = "QFrame#chatSupport { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatSupport QLabel { background:transparent; }"
+# A support request follows a reply that ran this long, and appears at most once in this interval.
+SUPPORT_AFTER_SECONDS = 180
+SUPPORT_INTERVAL_SECONDS = 3600
+
+
+class SupportNote(QtWidgets.QFrame):
+    """After a long reply: a short request to support the project, with the orange Donate button."""
+    def __init__(self, root, seconds, on_donate, parent=None):
+        super().__init__(parent)
+        self.setObjectName("chatSupport")
+        themes.set_style(self, SUPPORT_STYLE)
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(10, 6, 6, 6)
+        row.setSpacing(8)
+        self.label = QtWidgets.QLabel("That took {}. Max Ultra MCP is maintained independently in personal time. If it saved you work, please support it.".format(format_seconds(seconds)))
+        self.label.setTextFormat(Qt.PlainText)
+        self.label.setWordWrap(True)
+        row.addWidget(self.label, 1)
+        self.button = action(root, "heart", "Donate", on_donate)
+        self.button.setAccessibleName("Donate to support Max Ultra MCP")
+        row.addWidget(self.button, 0, Qt.AlignVCenter)
+        self.points = 11
+        self.set_points(11)
+
+    def set_points(self, points):
+        self.points = points
+        set_font(self.label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+        height = 20 if points <= 8 else 30 if points >= 18 else 26 if points >= 14 else 24
+        themes.set_style(self.button, DONATE_STYLE + " QToolButton { min-height:0; padding:0px %dpx; border-radius:%dpx; font-size:%dpt; }" % (5 if points <= 8 else 9, 4 if points <= 8 else 6, max(7, points - 1)))
+        self.button.setFixedHeight(height)
+        self.button.setIconSize(QtCore.QSize(height - 10, height - 10))
+        self.button.setToolButtonStyle(Qt.ToolButtonIconOnly if points <= 8 else Qt.ToolButtonTextBesideIcon)
 
 
 QUEUE_STYLE = "QFrame#chatQueue { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatQueue QLabel { background:transparent; }"
@@ -1491,6 +1535,25 @@ class ChatView(QtWidgets.QWidget):
             self.input.setPlainText(suggestion[1])
             self.send()
 
+    def maybe_ask_support(self, message, elapsed):
+        """A long reply did real work: ask for support under it, at most once an hour across restarts."""
+        if elapsed < SUPPORT_AFTER_SECONDS:
+            return
+        now = time.time()
+        try:
+            last = float(self.setting("supportShownAt", "0") or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if 0 <= now - last < SUPPORT_INTERVAL_SECONDS:
+            return
+        donate = getattr(self.client, "donate", None)
+        if donate is None:
+            return
+        message.add_support(elapsed, lambda checked=False: donate())
+        save = getattr(self.client, "save_setting", None)
+        if save:
+            save("chat", {"supportShownAt": str(int(now))})
+
     def setting(self, key, default=""):
         settings = getattr(self.client, "settings", None)
         return settings.get("chat", key, default) if settings else default
@@ -1835,7 +1898,10 @@ class ChatView(QtWidgets.QWidget):
                 message.cost = usage.get("cost") if usage else None
                 spent = sum(widget.cost or 0 for widget in self.messages if isinstance(widget, AssistantMessage))
                 replies = sum(1 for widget in self.messages if isinstance(widget, AssistantMessage) and widget.cost)
-                message.set_stats(*reply_stats(time.monotonic() - message.started, usage, spent if replies > 1 else None))
+                elapsed = time.monotonic() - message.started
+                message.set_stats(*reply_stats(elapsed, usage, spent if replies > 1 else None))
+                if event["ok"] and not event.get("stopped"):
+                    self.maybe_ask_support(message, elapsed)
                 if event.get("stopped"):
                     message.add_note("Stopped.")
                 elif not event["ok"]:
