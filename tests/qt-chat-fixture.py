@@ -193,6 +193,7 @@ def run():
         replies = [widget for widget in view.messages if isinstance(widget, chat.AssistantMessage) and widget.stats.isVisibleTo(view)]
         assert replies and " s" in replies[0].stats.text() and "15.7k tokens" in replies[0].stats.text() and "$0.042" in replies[0].stats.text()
         assert "subscription" in replies[0].stats.toolTip()
+        assert "\u2248$0.004" in chat.reply_stats(1, {"input": 1, "cached": 0, "output": 1, "cost": 0.004, "approximate": True})[0]
         assert "chat $0.084" in chat.reply_stats(2, {"input": 1, "cached": 0, "output": 1, "cost": 0.042}, 0.084)[0]
         steps = [part for part in replies[0].parts if isinstance(part, chat.ToolSteps)][0]
         assert all(clock.text().endswith(" s") for clock in steps.clocks.values())

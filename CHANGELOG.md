@@ -11,6 +11,7 @@
 - Added: Small model and effort pickers under the chat message box, next to the microphone, each as wide as its text. Auto, the default model, keeps the agent's own choice; for Codex it falls back to the first model Codex lists when its configured model is app-only. Claude Code offers its model aliases and effort levels, Codex its command-line models with High effort by default. The choice is remembered for each agent.
 - Added: After a chat reply that ran three minutes or longer, a short request to support the project with an orange Donate button appears under it, at most once in 15 minutes.
 - Added: The Claude Code model picker names versions, such as Fable 5.2 and Opus 5.6, and updates them from the model the agent reports, so a new release shows without an update. A new chat notes in small type that the agent's own app has more features than the built-in chat.
+- Added: Codex replies show an approximate price, marked with ≈, estimated from OpenAI API prices for GPT-6-Luna and GPT-5.6-Luna; other Codex models show tokens only.
 - Changed: Hide Panel is a small button at the end of the scene details row, away from the close button.
 
 ## 1.8.0 - 2026-12-24

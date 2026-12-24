@@ -47,6 +47,18 @@ def model_label(model_id):
     return "{} {}.{}".format(match.group(1).title(), match.group(2), match.group(3))
 
 
+# OpenAI API prices in US dollars per million tokens (input, cached input, output), checked December 2026.
+# Codex reports no price, so the chat estimates one from these and marks it as approximate.
+CODEX_PRICES = {"gpt-6-luna": (0.10, 0.01, 0.50), "gpt-5.6-luna": (0.20, 0.02, 1.20)}
+
+
+def estimated_cost(model, uncached, cached, output):
+    price = CODEX_PRICES.get(model)
+    if price is None:
+        return None
+    return (uncached * price[0] + cached * price[1] + output * price[2]) / 1000000.0
+
+
 def codex_home():
     return os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("USERPROFILE", ""), ".codex")
 
@@ -165,7 +177,7 @@ def number(value):
 
 def usage_summary(input_tokens=0, cached=0, output=0, cost=None):
     """Token counts of one reply and its price in US dollars when the agent reports one."""
-    usage = {"input": number(input_tokens), "cached": number(cached), "output": number(output), "cost": None}
+    usage = {"input": number(input_tokens), "cached": number(cached), "output": number(output), "cost": None, "approximate": False}
     try:
         usage["cost"] = None if cost is None else max(0.0, float(cost))
     except (TypeError, ValueError):
@@ -375,9 +387,12 @@ class Codex(Adapter):
             return [{"kind": "text", "text": item["text"] + "\n\n"}]
         if kind == "turn.completed":
             usage = event.get("usage") or {}
-            # Codex reports tokens but no price: a ChatGPT plan is not billed per message.
+            # Codex reports tokens but no price: the chat estimates one from OpenAI's API prices for the model.
             cached = number(usage.get("cached_input_tokens"))
-            summary = usage_summary(number(usage.get("input_tokens")) - cached, cached, usage.get("output_tokens"))
+            uncached = max(0, number(usage.get("input_tokens")) - cached)
+            model = self.model or codex_model() or configured_codex_model()
+            summary = usage_summary(uncached, cached, usage.get("output_tokens"), estimated_cost(model, uncached, cached, number(usage.get("output_tokens"))))
+            summary["approximate"] = summary["cost"] is not None
             return [{"kind": "done", "ok": True, "error": "", "usage": summary}]
         if kind in ("turn.failed", "error"):
             text = result_text(event.get("error")) or str(event.get("message") or "Codex reported an error")

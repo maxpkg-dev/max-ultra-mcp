@@ -76,7 +76,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(done[0]["detail"], "Script failed line 2")
         self.assertEqual(kinds[-1], "done")
         self.assertTrue(events[-1]["ok"])
-        self.assertEqual(events[-1]["usage"], {"input": 312, "cached": 15000, "output": 420, "cost": 0.0421})
+        self.assertEqual(events[-1]["usage"], {"input": 312, "cached": 15000, "output": 420, "cost": 0.0421, "approximate": False})
 
     def test_claude_reports_missing_server_and_login(self):
         adapter = ClaudeCode()
@@ -107,7 +107,16 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(adapter.session, "th")
         self.assertEqual([event["kind"] for event in events], ["session", "thinking", "tool", "tool", "tool_done", "text", "done"])
         self.assertEqual(events[2]["detail"], "Table")
-        self.assertEqual(events[-1]["usage"], {"input": 1000, "cached": 8000, "output": 150, "cost": None})
+        self.assertEqual(events[-1]["usage"]["input"], 1000)
+        self.assertEqual(events[-1]["usage"]["cached"], 8000)
+        priced = Codex()
+        priced.model = "gpt-5.6-luna"
+        usage = priced.parse({"type": "turn.completed", "usage": {"input_tokens": 1000000, "cached_input_tokens": 0, "output_tokens": 1000000}})[0]["usage"]
+        self.assertAlmostEqual(usage["cost"], 1.40)
+        self.assertTrue(usage["approximate"])
+        unknown = Codex()
+        unknown.model = "unknown-model"
+        self.assertIsNone(unknown.parse({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 1}})[0]["usage"]["cost"])
         resumed = Codex().command("codex.exe", "", "th", "s")
         self.assertEqual(resumed[1:3], ["exec", "resume"])
         self.assertEqual(resumed[-2:], ["th", "-"])

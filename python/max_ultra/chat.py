@@ -618,7 +618,10 @@ def reply_stats(seconds, usage, chat_cost=None):
         if total:
             parts.append(format_tokens(total) + " tokens")
             tip.append("Input {}, cached input {}, output {} tokens.".format(format_tokens(usage["input"]), format_tokens(usage["cached"]), format_tokens(usage["output"])))
-        if usage.get("cost") is not None:
+        if usage.get("cost") is not None and usage.get("approximate"):
+            parts.append("\u2248" + format_cost(usage["cost"]))
+            tip.append("Approximate price in US dollars from the model's API rates; the agent does not report one. A subscription plan is not billed per message.")
+        elif usage.get("cost") is not None:
             parts.append(format_cost(usage["cost"]))
             tip.append("Price in US dollars at API rates, as the agent reports it. A subscription plan is not billed per message.")
     if chat_cost:
