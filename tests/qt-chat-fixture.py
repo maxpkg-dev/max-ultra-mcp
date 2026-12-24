@@ -27,6 +27,7 @@ class ScriptedRun:
 
     def __init__(self, adapter, executable, prompt, session, system, cwd, launcher=None):
         ScriptedRun.started.append((prompt, session, system))
+        ScriptedRun.adapters = getattr(ScriptedRun, "adapters", []) + [adapter]
         self.adapter = types.SimpleNamespace(session="synthetic-session")
         self.finished = False
         self.stopped = False
@@ -270,6 +271,17 @@ def run():
         assert pressed and view.mic_button.height() == view.send_button.height()
         # The agent picker and New Chat share one height.
         assert view.picker.height() == view.new_button.height()
+        # Model and effort pickers follow the agent, sit beside it in a wide panel and reach the agent's command.
+        assert [view.model_picker.itemData(index) for index in range(view.model_picker.count())] == ["", "fable", "opus", "sonnet", "haiku"]
+        assert view.effort_picker.count() == 6 and view.model_picker.height() == view.picker.height() == view.effort_picker.height()
+        assert view.toolbar.indexOf(view.model_picker) == 1 and view.toolbar.indexOf(view.effort_picker) == 2
+        view.model_picker.setCurrentIndex(view.model_picker.findData("opus"))
+        view.effort_picker.setCurrentIndex(view.effort_picker.findData("high"))
+        assert saved["chat"]["model_claudeCode"] == "opus" and saved["chat"]["effort_claudeCode"] == "high"
+        view.input.setPlainText("Use the chosen model")
+        view.send_or_stop()
+        assert ScriptedRun.adapters[-1].model == "opus" and ScriptedRun.adapters[-1].effort == "high"
+        pump(application, view)
         # Narrow panels keep the scene pills, mode switch and message box usable.
         panel.resize(300, 520)
         application.processEvents()
@@ -279,6 +291,8 @@ def run():
         assert panel.top_row.indexOf(panel.mode_switch) >= 0 and panel.status_row.indexOf(panel.hide_button) >= 0
         assert panel.mode_switch.chips["activity"].width() == panel.mode_switch.chips["chat"].width() and panel.mode_switch.height() == panel.ai.height()
         assert all(panel.mode_switch.contentsRect().contains(chip.geometry()) for chip in panel.mode_switch.chips.values())
+        assert view.options_row.indexOf(view.model_picker) == 0 and view.toolbar.indexOf(view.model_picker) < 0
+        assert view.model_picker.width() > view.effort_picker.width() > 0 and view.model_picker.height() == view.picker.height()
         assert view.points == 8 and all(segment.points == 8 for segment in view.findChildren(chat.MarkdownSegment) if segment.source and segment.isVisibleTo(view))
         view.new_chat()
         application.processEvents()

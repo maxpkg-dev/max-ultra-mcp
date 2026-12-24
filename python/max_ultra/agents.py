@@ -31,12 +31,43 @@ def attached_images(prompt):
     return paths
 
 
+EFFORT_LABELS = {"": "Effort", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max", "ultra": "Ultra"}
+
+
+def codex_home():
+    return os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("USERPROFILE", ""), ".codex")
+
+
+def codex_models():
+    """Models Codex lists for the command line, with the reasoning levels each one accepts."""
+    try:
+        with open(os.path.join(codex_home(), "models_cache.json"), encoding="utf-8") as handle:
+            models = json.load(handle).get("models") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    found = []
+    for model in models:
+        if isinstance(model, dict) and model.get("visibility") == "list" and model.get("slug"):
+            levels = [level.get("effort") for level in model.get("supported_reasoning_levels") or [] if isinstance(level, dict) and level.get("effort")]
+            found.append((model["slug"], str(model.get("display_name") or model["slug"]), levels))
+    return found
+
+
+def configured_codex_model():
+    try:
+        with open(os.path.join(codex_home(), "config.toml"), encoding="utf-8") as handle:
+            match = re.search(r'(?m)^\s*model\s*=\s*"([^"]+)"', handle.read().split("\n[", 1)[0])
+        return match.group(1) if match else ""
+    except OSError:
+        return ""
+
+
 def codex_model():
     """The model from the user's Codex config, or the first listed one when Codex's own model list does not offer it.
 
     The desktop app may set a model that a ChatGPT account cannot use from the command line; Codex then fails every turn.
     """
-    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("USERPROFILE", ""), ".codex")
+    home = codex_home()
     try:
         with open(os.path.join(home, "config.toml"), encoding="utf-8") as handle:
             match = re.search(r'(?m)^\s*model\s*=\s*"([^"]+)"', handle.read().split("\n[", 1)[0])
@@ -142,9 +173,29 @@ class Adapter:
 
     def __init__(self):
         self.session = ""
+        # The model and effort the user picked in the chat; empty means the agent's own default.
+        self.model = ""
+        self.effort = ""
 
     def command(self, executable, prompt, session, system):
         raise NotImplementedError
+
+    @classmethod
+    def models(cls):
+        """(value, label) pairs for the model picker; an empty value keeps the agent's own default."""
+        return [("", "Model")]
+
+    @classmethod
+    def default_model(cls):
+        return ""
+
+    @classmethod
+    def efforts(cls, model):
+        return []
+
+    @classmethod
+    def default_effort(cls, model):
+        return ""
 
     def parse(self, event):
         raise NotImplementedError
@@ -165,8 +216,17 @@ class ClaudeCode(Adapter):
         self.streamed = set()
         self.hidden = set()
 
+    @classmethod
+    def models(cls):
+        return [("", "Model"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
+
+    @classmethod
+    def efforts(cls, model):
+        return ["", "low", "medium", "high", "xhigh", "max"]
+
     def command(self, executable, prompt, session, system):
-        arguments = [executable, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        choice = (["--model", self.model] if self.model else []) + (["--effort", self.effort] if self.effort else [])
+        arguments = [executable, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"] + choice + [
                      # The same automatic permission mode as an interactive session: web pages, files and commands
                      # work without prompts, and risky actions are refused. Max Ultra MCP tools are always allowed.
                      "--permission-mode", "auto", "--allowedTools", "mcp__" + SERVER, "--append-system-prompt", system]
@@ -229,11 +289,34 @@ class Codex(Adapter):
     identifier, label, executable = "openai", "Codex", "codex"
     install_url = "https://chatgpt.com/download/"
 
+    @classmethod
+    def models(cls):
+        return [(slug, label) for slug, label, _ in codex_models()] or [("", "Model")]
+
+    @classmethod
+    def default_model(cls):
+        listed = [slug for slug, _, _ in codex_models()]
+        return codex_model() or (configured_codex_model() if configured_codex_model() in listed else "") or (listed[0] if listed else "")
+
+    @classmethod
+    def efforts(cls, model):
+        for slug, _, levels in codex_models():
+            if slug == model:
+                return levels
+        return []
+
+    @classmethod
+    def default_effort(cls, model):
+        # High by default, the level the chat is tuned for, when the model offers it.
+        levels = cls.efforts(model)
+        return "high" if "high" in levels else ""
+
     def command(self, executable, prompt, session, system):
         # Codex has no separate system prompt switch; the context goes in front of the first message only.
         # Live web search and automatic review of approvals make it work like an interactive session without prompts.
-        model = codex_model()
+        model = self.model or codex_model()
         options = ["--json", "--skip-git-repo-check", "--web-search", "live"] + (["-m", model] if model else [])
+        options += ["--effort", self.effort] if self.effort else []
         options += ["--image=" + path for path in attached_images(prompt)]
         if session:
             return [executable, "exec", "resume"] + options + ["--approvals-reviewer", "auto-review", session, "-"]

@@ -128,6 +128,21 @@ class AdapterTests(unittest.TestCase):
         failed = Codex().parse({"type": "turn.failed", "error": {"message": "401 Unauthorized"}})[0]
         self.assertIn("not signed in", failed["error"])
 
+    def test_model_and_effort_reach_the_command(self):
+        claude = ClaudeCode()
+        claude.model, claude.effort = "opus", "high"
+        command = claude.command("claude", "", "", "s")
+        self.assertEqual(command[command.index("--model") + 1], "opus")
+        self.assertEqual(command[command.index("--effort") + 1], "high")
+        self.assertNotIn("--model", ClaudeCode().command("claude", "", "", "s"))
+        codex = Codex()
+        codex.model, codex.effort = "listed", "xhigh"
+        command = codex.command("codex", "", "th", "s")
+        self.assertEqual(command[command.index("-m") + 1], "listed")
+        self.assertEqual(command[command.index("--effort") + 1], "xhigh")
+        self.assertEqual([value for value, _ in OpenCode.models()], [""])
+        self.assertEqual(OpenCode.efforts(""), [])
+
     def test_codex_images_and_model(self):
         folder = Path(tempfile.mkdtemp())
         try:
@@ -142,11 +157,14 @@ class AdapterTests(unittest.TestCase):
             home = folder / "codex"
             home.mkdir()
             (home / "config.toml").write_text('model = "app-only-model"\n[profiles.x]\nmodel = "other"\n', encoding="utf-8")
-            (home / "models_cache.json").write_text(json.dumps({"models": [{"slug": "hidden", "visibility": "hide"}, {"slug": "listed", "visibility": "list"}]}), encoding="utf-8")
+            (home / "models_cache.json").write_text(json.dumps({"models": [{"slug": "hidden", "visibility": "hide"}, {"slug": "listed", "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]}]}), encoding="utf-8")
             previous = os.environ.get("CODEX_HOME")
             os.environ["CODEX_HOME"] = str(home)
             try:
                 self.assertEqual(agents.codex_model(), "listed")
+                self.assertEqual([value for value, _ in Codex.models()], ["listed"])
+                self.assertEqual(Codex.default_model(), "listed")
+                self.assertEqual(Codex.default_effort("listed"), "high")
                 (home / "config.toml").write_text('model = "listed"\n', encoding="utf-8")
                 self.assertEqual(agents.codex_model(), "")
             finally:

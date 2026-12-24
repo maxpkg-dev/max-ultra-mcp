@@ -15,7 +15,7 @@ from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
 from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
-from .agents import ADAPTERS, ATTACHMENT_HEADER, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
+from .agents import ADAPTERS, ATTACHMENT_HEADER, EFFORT_LABELS, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
 # (label, prompt, what changes in the scene or "" for read-only). A suggestion that changes the scene asks first.
@@ -1216,10 +1216,29 @@ class ChatView(QtWidgets.QWidget):
         self.picker.setCurrentIndex(max(0, self.picker.findData(self.client_id)))
         self.picker.currentIndexChanged.connect(self.choose_client)
         toolbar.addWidget(self.picker)
+        # Model and effort for the selected agent. In a narrow panel they move to their own row under the toolbar.
+        self.model_picker = ThemedComboBox(self.root)
+        self.model_picker.setAccessibleName("Model")
+        self.model_picker.setToolTip("Model the agent uses")
+        self.effort_picker = ThemedComboBox(self.root)
+        self.effort_picker.setAccessibleName("Effort")
+        self.effort_picker.setToolTip("How hard the agent thinks: higher is slower and uses more tokens")
+        for combo in (self.model_picker, self.effort_picker):
+            combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
+        self.model_picker.currentIndexChanged.connect(self.choose_model)
+        self.effort_picker.currentIndexChanged.connect(self.choose_effort)
+        toolbar.addWidget(self.model_picker)
+        toolbar.addWidget(self.effort_picker)
         toolbar.addStretch(1)
         self.new_button = action(self.root, "plus", "New Chat", self.new_chat)
         toolbar.addWidget(self.new_button)
         field.addLayout(toolbar)
+        self.options_row = QtWidgets.QHBoxLayout()
+        self.options_row.setContentsMargins(8, 0, 8, 6)
+        self.options_row.setSpacing(8)
+        field.addLayout(self.options_row)
+        self.options_wrapped = False
+        self.fill_model_pickers()
         rule = QtWidgets.QFrame()
         rule.setFixedHeight(1)
         themes.set_style(rule, "background:@journal_border; border:none;")
@@ -1424,11 +1443,90 @@ class ChatView(QtWidgets.QWidget):
             self.input.setPlainText(suggestion[1])
             self.send()
 
+    def setting(self, key, default=""):
+        settings = getattr(self.client, "settings", None)
+        return settings.get("chat", key, default) if settings else default
+
+    def fill_model_pickers(self):
+        """Models and effort levels of the selected agent, with the last choice for that agent selected again."""
+        adapter = adapter_for(self.client_id)
+        self.filling = True
+        self.model_picker.clear()
+        for value, label in adapter.models():
+            self.model_picker.addItem(label, value)
+        model = self.setting("model_" + self.client_id, adapter.default_model())
+        index = self.model_picker.findData(model)
+        if index < 0:
+            index = max(0, self.model_picker.findData(adapter.default_model()))
+        self.model_picker.setCurrentIndex(index)
+        self.model_picker.setVisible(self.model_picker.count() > 1)
+        self.filling = False
+        self.fill_effort_picker()
+
+    def fill_effort_picker(self):
+        adapter = adapter_for(self.client_id)
+        model = self.model_picker.currentData() or ""
+        self.filling = True
+        self.effort_picker.clear()
+        for level in adapter.efforts(model):
+            self.effort_picker.addItem(EFFORT_LABELS.get(level, level.title()), level)
+        effort = self.setting("effort_" + self.client_id, adapter.default_effort(model))
+        index = self.effort_picker.findData(effort)
+        if index < 0:
+            index = max(0, self.effort_picker.findData(adapter.default_effort(model)))
+        self.effort_picker.setCurrentIndex(index)
+        self.effort_picker.setVisible(self.effort_picker.count() > 0)
+        self.filling = False
+        self.arrange_options()
+
+    def choose_model(self, index):
+        if getattr(self, "filling", False) or index < 0:
+            return
+        save = getattr(self.client, "save_setting", None)
+        if save:
+            save("chat", {"model_" + self.client_id: self.model_picker.itemData(index) or ""})
+        self.fill_effort_picker()
+
+    def choose_effort(self, index):
+        if getattr(self, "filling", False) or index < 0:
+            return
+        save = getattr(self.client, "save_setting", None)
+        if save:
+            save("chat", {"effort_" + self.client_id: self.effort_picker.itemData(index) or ""})
+
+    def arrange_options(self):
+        """Keep model and effort beside the agent when they fit, otherwise on their own row."""
+        shown = [combo for combo in (self.model_picker, self.effort_picker) if not combo.isHidden()]
+        side = self.toolbar.spacing()
+        need = self.picker.sizeHint().width() + self.new_button.sizeHint().width() + sum(combo.sizeHint().width() + side for combo in shown) + 3 * side + 4
+        wrap = bool(shown) and self.width() > 0 and need > self.width()
+        if wrap == self.options_wrapped and self.model_picker.parent() is not None and getattr(self, "options_placed", False):
+            return
+        self.options_placed = True
+        self.options_wrapped = wrap
+        for combo in (self.model_picker, self.effort_picker):
+            self.toolbar.removeWidget(combo)
+            self.options_row.removeWidget(combo)
+        if wrap:
+            # On their own row the two pickers share the width, so neither text is clipped.
+            for combo in (self.model_picker, self.effort_picker):
+                combo.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+            self.options_row.insertWidget(0, self.model_picker, 3)
+            self.options_row.insertWidget(1, self.effort_picker, 2)
+        else:
+            for combo in (self.model_picker, self.effort_picker):
+                combo.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
+            self.toolbar.insertWidget(1, self.model_picker)
+            self.toolbar.insertWidget(2, self.effort_picker)
+        margins = self.toolbar.contentsMargins()
+        self.options_row.setContentsMargins(margins.left(), 0, margins.right(), margins.bottom() if wrap else 0)
+
     def choose_client(self, index):
         identifier = self.picker.itemData(index)
         if not identifier or identifier == self.client_id:
             return
         self.client_id = identifier
+        self.fill_model_pickers()
         save = getattr(self.client, "save_setting", None)
         if save:
             save("chat", {"client": identifier})
@@ -1594,6 +1692,8 @@ class ChatView(QtWidgets.QWidget):
         if state not in ("configured", "unknown", "checking"):
             message.add_banner("Max Ultra MCP is not connected to {} yet. Open AI Client Setup at the top of the panel and connect it, otherwise the agent cannot reach 3ds Max.".format(adapter_class.label), "warning")
         adapter = adapter_class()
+        adapter.model = self.model_picker.currentData() or "" if not self.model_picker.isHidden() else ""
+        adapter.effort = self.effort_picker.currentData() or "" if not self.effort_picker.isHidden() else ""
         system = SYSTEM_PROMPT.format(year=self.max_year(), pid=os.getpid())
         if self.run is not None:
             self.run.stop()
@@ -1681,6 +1781,8 @@ class ChatView(QtWidgets.QWidget):
 
     def set_running(self, running):
         self.picker.setEnabled(not running)
+        self.model_picker.setEnabled(not running)
+        self.effort_picker.setEnabled(not running)
         self.update_send_button()
 
     def tick(self):
@@ -1762,7 +1864,7 @@ class ChatView(QtWidgets.QWidget):
             button.setMaximumHeight(24 if tiny else 16777215)
             button.setIconSize(QtCore.QSize(glyph, glyph))
             button.setToolButtonStyle(Qt.ToolButtonIconOnly if tiny else Qt.ToolButtonTextBesideIcon)
-        for control in (self.picker, self.scroll.verticalScrollBar()):
+        for control in (self.picker, self.model_picker, self.effort_picker, self.scroll.verticalScrollBar()):
             control.setProperty("largeControls", large)
             control.setProperty("extraLargeControls", extra_large)
             control.setProperty("scrollDensity", "tiny" if tiny else "normal")
@@ -1772,9 +1874,10 @@ class ChatView(QtWidgets.QWidget):
             self.picker_style = self.picker._theme_style
         # Text keeps clear of the left border at every size, like the other fields.
         left = 6 if tiny else 14 if extra_large else 12 if large else 9
-        themes.set_style(self.picker, self.picker_style + (" QComboBox { font-size:8pt; padding-top:0px; padding-bottom:0px; padding-left:%dpx; }" % left if tiny else " QComboBox { padding-left:%dpx; }" % left))
-        # The agent picker and New Chat always share one height.
-        self.picker.setFixedHeight(button_size)
+        for combo in (self.picker, self.model_picker, self.effort_picker):
+            themes.set_style(combo, self.picker_style + (" QComboBox { font-size:8pt; padding-top:0px; padding-bottom:0px; padding-left:%dpx; }" % left if tiny else " QComboBox { padding-left:%dpx; }" % left))
+            # The pickers and New Chat always share one height.
+            combo.setFixedHeight(button_size)
         self.new_button.setFixedHeight(button_size)
         self.send_button.setFixedHeight(button_size)
         self.confirm_yes.setText("Yes" if tiny else "Yes, Change the Scene")
@@ -1787,6 +1890,9 @@ class ChatView(QtWidgets.QWidget):
         inner = 1 if tiny else 4 if extra_large else 3 if large else 2
         self.toolbar.setContentsMargins(side, gap, side, gap)
         self.toolbar.setSpacing(side)
+        self.options_row.setSpacing(side)
+        self.options_placed = False
+        self.arrange_options()
         self.list.setContentsMargins(side, gap, side, gap)
         self.list.setSpacing(gap * 2)
         self.holder.setContentsMargins(side, gap, side, side)
@@ -1840,6 +1946,7 @@ class ChatView(QtWidgets.QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.arrange_suggestions()
+        self.arrange_options()
         width = self.scroll.viewport().width() - 28
         for widget in self.messages:
             if isinstance(widget, UserMessage):
