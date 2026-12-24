@@ -200,6 +200,29 @@ def run():
         restored.deleteLater()
         # Suggestion chips are pills: the radius is half their height.
         assert all("border-radius:%dpx" % (chip.height() // 2) in chip.styleSheet() for chip in view.suggestions)
+        # Messages written while the agent works wait in a queue: removable, sent one by one, paused by Stop.
+        view.new_chat()
+        started = len(ScriptedRun.started)
+        view.input.setPlainText("First task")
+        view.send_or_stop()
+        assert view.busy() and view.send_button.text() == "Stop"
+        for text in ("Second task", "Third task", "Fourth task"):
+            view.input.setPlainText(text)
+            assert view.send_button.text() == "Queue"
+            view.input.submitted.emit()
+        assert view.queue.items == ["Second task", "Third task", "Fourth task"] and view.queue.isVisible() and view.busy()
+        view.queue.rows[1].findChild(QtWidgets.QToolButton).click()
+        assert view.queue.items == ["Second task", "Fourth task"]
+        pump(application, view, 3)
+        assert ScriptedRun.started[-1][0] == "Second task" and view.queue.items == ["Fourth task"] and view.busy()
+        view.send_or_stop()
+        pump(application, view, 3)
+        assert not view.busy() and view.queue.items == ["Fourth task"] and view.send_button.text() == "Send Queued"
+        assert len(ScriptedRun.started) == started + 2
+        view.send_or_stop()
+        pump(application, view)
+        assert ScriptedRun.started[-1][0] == "Fourth task" and not view.queue.items and not view.queue.isVisible()
+        view.new_chat()
         # The microphone focuses the message box and opens Windows voice typing; no keys are sent in the fixture.
         pressed = []
         original_press = chat.press_voice_typing

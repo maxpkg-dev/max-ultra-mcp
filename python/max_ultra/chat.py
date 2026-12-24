@@ -14,7 +14,7 @@ from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
 from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
-from .agents import ADAPTERS, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable
+from .agents import ADAPTERS, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
 # (label, prompt, what changes in the scene or "" for read-only). A suggestion that changes the scene asks first.
@@ -834,6 +834,89 @@ class ModeSwitch(QtWidgets.QFrame):
         self.setFixedWidth(2 * width + margin * 3 + 2 * border)
 
 
+QUEUE_STYLE = "QFrame#chatQueue { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatQueue QLabel { background:transparent; }"
+
+
+class MessageQueue(QtWidgets.QFrame):
+    """Messages written while the agent works; each is sent in turn and can be removed before it starts."""
+    changed = QtCore.Signal()
+
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.root = root
+        self.setObjectName("chatQueue")
+        themes.set_style(self, QUEUE_STYLE)
+        self.items = []
+        self.rows = []
+        self.points = 11
+        self.layout_ = QtWidgets.QVBoxLayout(self)
+        self.layout_.setContentsMargins(8, 4, 4, 4)
+        self.layout_.setSpacing(2)
+        self.title = QtWidgets.QLabel()
+        self.layout_.addWidget(self.title)
+        self.hide()
+
+    def add(self, text):
+        self.items.append(text)
+        self.rebuild()
+
+    def remove(self, index):
+        if 0 <= index < len(self.items):
+            del self.items[index]
+            self.rebuild()
+
+    def take(self):
+        text = self.items.pop(0) if self.items else None
+        self.rebuild()
+        return text
+
+    def clear(self):
+        self.items = []
+        self.rebuild()
+
+    def rebuild(self):
+        for row in self.rows:
+            self.layout_.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        self.rows = []
+        for index, text in enumerate(self.items):
+            row = QtWidgets.QWidget(self)
+            row.setStyleSheet("background:transparent")
+            line = QtWidgets.QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(6)
+            label = QtWidgets.QLabel(first_line(text))
+            label.setTextFormat(Qt.PlainText)
+            label.setToolTip(text)
+            label.setMinimumWidth(0)
+            label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+            line.addWidget(label, 1)
+            remove = action(self.root, "close", "Remove from Queue", lambda checked=False, number=index: self.remove(number))
+            remove.setToolButtonStyle(Qt.ToolButtonIconOnly)
+            remove.setAccessibleName("Remove queued message " + str(index + 1))
+            line.addWidget(remove)
+            self.layout_.addWidget(row)
+            self.rows.append(row)
+        self.setVisible(bool(self.items))
+        self.set_points(self.points)
+        self.changed.emit()
+
+    def set_points(self, points):
+        self.points = points
+        count = len(self.items)
+        self.title.setText("Queued, sent when the agent finishes" if count == 1 else "{} queued, sent one by one when the agent finishes".format(count))
+        set_font(self.title, "QLabel { color:@muted_text; background:transparent; }", points - 2)
+        size = max(14, round(points * 1.7))
+        for row in self.rows:
+            label = row.findChild(QtWidgets.QLabel)
+            set_font(label, "QLabel { color:@text; background:transparent; }", points - 1)
+            button = row.findChild(QtWidgets.QToolButton)
+            themes.set_style(button, "QToolButton { min-height:0; padding:0; border-radius:3px; }")
+            button.setFixedSize(size, size)
+            button.setIconSize(QtCore.QSize(size - 6, size - 6))
+
+
 class ChatView(QtWidgets.QWidget):
     """The chat page of the panel. The agent runs as an owned background process; Qt is touched only here."""
     def __init__(self, client, parent=None):
@@ -905,7 +988,8 @@ class ChatView(QtWidgets.QWidget):
         composer.setContentsMargins(8, 4, 4, 4)
         composer.setSpacing(8)
         self.input = ChatInput()
-        self.input.submitted.connect(self.send)
+        self.input.submitted.connect(self.send_or_stop)
+        self.input.textChanged.connect(self.update_send_button)
         self.input.focus_changed = self.composer_focus
         composer.addWidget(self.input, 1, Qt.AlignVCenter)
         self.mic_button = action(self.root, "mic", "Dictate", self.dictate)
@@ -925,6 +1009,10 @@ class ChatView(QtWidgets.QWidget):
         holder = QtWidgets.QVBoxLayout()
         self.holder = holder
         holder.setContentsMargins(8, 6, 8, 8)
+        self.queue = MessageQueue(self.root, self)
+        self.queue.changed.connect(self.update_send_button)
+        holder.setSpacing(4)
+        holder.addWidget(self.queue)
         holder.addWidget(self.composer)
         field.addLayout(holder)
         self.following = True
@@ -933,6 +1021,7 @@ class ChatView(QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(50)
         self.timer.timeout.connect(self.tick)
+        self.pending_next = False
         self.set_running(False)
         self.restore_history()
         self.rerender()
@@ -1162,17 +1251,50 @@ class ChatView(QtWidgets.QWidget):
         themes.set_style(label, "color:@muted_text; background:transparent;")
         self.append(label)
 
+    def busy(self):
+        return self.run is not None and not self.run.finished and self.current is not None
+
     def send_or_stop(self):
-        if self.run is not None and not self.run.finished and self.current is not None:
-            self.stop()
-        else:
+        """While the agent works, text goes to the queue and an empty box means Stop; when idle, Send, or send the next queued message."""
+        text = self.input.toPlainText().strip()
+        if self.busy():
+            if text:
+                self.input.clear()
+                self.queue.add(text)
+            elif self.sender() is not self.input:
+                self.stop()
+        elif text:
             self.send()
+        elif self.queue.items:
+            self.send_text(self.queue.take())
+
+    def update_send_button(self):
+        busy = self.busy()
+        text = bool(self.input.toPlainText().strip())
+        if busy and not text:
+            label, icon, tip, style = "Stop", "square", "Stop the agent", DESTRUCTIVE_STYLE
+        elif busy:
+            label, icon, tip, style = "Queue", "plus", "Queue this message; it is sent when the agent finishes (Enter)", ""
+        elif not text and self.queue.items:
+            label, icon, tip, style = "Send Queued", "send", "Send the next queued message", ""
+        else:
+            label, icon, tip, style = "Send", "send", "Send (Enter)", ""
+        self.send_button.setText(label)
+        self.send_button.setToolTip(tip)
+        self.send_button.setAccessibleName(label)
+        self.send_button.setIcon(QtGui.QIcon(str(self.root / "assets/icons" / (icon + ".svg"))))
+        themes.set_style(self.send_button, style)
 
     def send(self):
         text = self.input.toPlainText().strip()
-        if not text or (self.run is not None and self.current is not None):
+        if not text or self.busy():
             return
         self.input.clear()
+        self.send_text(text)
+
+    def send_text(self, text):
+        if not text or self.busy():
+            return
         self.following = True
         user = UserMessage(text)
         self.append(user)
@@ -1233,19 +1355,16 @@ class ChatView(QtWidgets.QWidget):
             widget.hide()
             widget.deleteLater()
         self.messages = []
+        self.pending_next = False
+        self.queue.clear()
         self.empty.show()
         self.set_running(False)
         self.save_history()
         self.input.setFocus()
 
     def set_running(self, running):
-        stop = running
-        self.send_button.setText("Stop" if stop else "Send")
-        self.send_button.setToolTip("Stop the agent" if stop else "Send (Enter)")
-        self.send_button.setAccessibleName(self.send_button.text())
-        self.send_button.setIcon(QtGui.QIcon(str(self.root / "assets/icons" / (("square" if stop else "send") + ".svg"))))
-        themes.set_style(self.send_button, DESTRUCTIVE_STYLE if stop else "")
         self.picker.setEnabled(not running)
+        self.update_send_button()
 
     def tick(self):
         run, message = self.run, self.current
@@ -1282,6 +1401,8 @@ class ChatView(QtWidgets.QWidget):
                 self.current = message = None
                 self.set_running(False)
                 self.save_history()
+                if event["ok"] and not event.get("stopped") and self.queue.items:
+                    self.pending_next = True
         if self.current is not None:
             self.current.render(self.points)
             for spinner in self.current.findChildren(Spinner):
@@ -1290,6 +1411,11 @@ class ChatView(QtWidgets.QWidget):
         if run.finished and self.current is None:
             self.run = None
             self.timer.stop()
+            if self.pending_next:
+                self.pending_next = False
+                self.send_text(self.queue.take())
+            else:
+                self.update_send_button()
 
     def set_controls(self, button_size, glyph, tiny, large, extra_large):
         """Follow the panel's size tier: the same button heights, icons and scrollbars as the rest of the window."""
@@ -1353,6 +1479,7 @@ class ChatView(QtWidgets.QWidget):
 
     def rerender(self):
         set_font(self.input, INPUT_STYLE, self.points)
+        self.queue.set_points(self.points)
         set_font(self.empty_label, "QLabel { color:@muted_text; background:transparent; }", self.points)
         for chip in self.suggestions:
             set_font(chip, CHIP_STYLE.replace("%PADDING%", "12px"), self.points)
