@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: A stock model packing skill. Name the stock site, and the agent picks that site's Model Packer preset, checks the selected model (textures, cameras, lights, smoothing, names, pivot, scale), collects only what the preset needs, and packs it with your installed 3DGROUND Model Packer through its own API. It can install or update Model Packer through MaxPkg after you agree, reopens your saved scene after packing, and checks the archive. Uploading to the stock site happens only after a separate yes and your own sign-in.
+
 ## 1.7.1 - 2026-12-02
 
 - Fixed: AI Client Setup shows "Restart required" only for the client that still runs a Max Ultra MCP server from before an update. Connecting Claude Code no longer leaves the Codex card asking for a restart, and the other way round, so both clients show MCP Ready side by side. A client connected again while it still runs the previous server now shows "Restart required" instead of "MCP Ready".

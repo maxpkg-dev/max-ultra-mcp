@@ -547,7 +547,7 @@ async function runSmokeTest() {
       .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(skillsRoot, entry.name, "SKILL.md")))
       .map((entry) => entry.name)
       .sort();
-    assert.deepEqual(skillNames, ["max-ultra-armchair-modeling", "max-ultra-camera-composition", "max-ultra-character-object-modeling", "max-ultra-floor-plan", "max-ultra-maxpkg-packaging", "max-ultra-maxpkg-publishing", "max-ultra-mcp", "max-ultra-renderer-settings", "max-ultra-small-house-detailing", "max-ultra-spline-modeling"]);
+    assert.deepEqual(skillNames, ["max-ultra-armchair-modeling", "max-ultra-camera-composition", "max-ultra-character-object-modeling", "max-ultra-floor-plan", "max-ultra-maxpkg-packaging", "max-ultra-maxpkg-publishing", "max-ultra-mcp", "max-ultra-renderer-settings", "max-ultra-small-house-detailing", "max-ultra-spline-modeling", "max-ultra-stock-model-packing"]);
     assert.equal(pluginManifest.name, "max-ultra-mcp");
     assert.equal(pluginManifest.version, versionIniSource.match(/^Version=(.+)$/m)[1].trim());
     assert.equal(pluginManifest.skills, "./skills/");
@@ -689,6 +689,26 @@ async function runSmokeTest() {
     assert.doesNotMatch(publishingSkillDocumentation, /^# (?!Max Ultra MaxPkg Publishing$|maxpkg\.dev Site Map$|URL-Fragment File Relay$|Listing Content and Images$)/m);
     for (const publishingFile of ["SKILL.md", "skill.json", "references/file-relay.md", "references/listing-content.md", "references/site-map.md", "scripts/inspect-mzp.ps1", "scripts/relay.html", "scripts/serve-relay.ps1"]) {
       assert.match(maxPkgFilesSource, new RegExp(`^skills/max-ultra-maxpkg-publishing/${publishingFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"), `Missing MaxPkg allowlist entry for ${publishingFile}`);
+    }
+    const stockPackingSkillDocumentation = skillDocumentationParts[skillNames.indexOf("max-ultra-stock-model-packing")];
+    const stockPackerHelperSource = fs.readFileSync(path.join(skillsRoot, "max-ultra-stock-model-packing", "scripts", "stock-packer.ms"), "utf8");
+    assert.match(stockPackingSkillDocumentation, /MODEL_PACKER_API/);
+    assert.match(stockPackingSkillDocumentation, /Never edit Model Packer's own files or settings/);
+    assert.match(stockPackingSkillDocumentation, /neededInputs/);
+    assert.match(stockPackingSkillDocumentation, /Never pack for one site with another site's preset/);
+    assert.match(stockPackingSkillDocumentation, /modal license dialog/);
+    assert.match(stockPackingSkillDocumentation, /An offer is not consent/);
+    assert.match(stockPackingSkillDocumentation, /Never type a password/);
+    assert.match(stockPackerHelperSource, /^global MaxUltraStockPacker$/m);
+    assert.match(stockPackerHelperSource, /::MODEL_PACKER_USE_API = true[\s\S]*setQuietMode true[\s\S]*beginPack\(\)[\s\S]*setQuietMode false[\s\S]*::MODEL_PACKER_USE_API = undefined/);
+    assert.match(stockPackerHelperSource, /loadMaxFile scenePath/);
+    for (const stockPackerBlocker of ["SCENE_HAS_UNSAVED_CHANGES", "MISSING_TEXTURES", "MODEL_PACKER_LICENSE_NOT_ACTIVATED", "ARCHIVE_ALREADY_EXISTS", "TOO_FEW_PREVIEWS_FOR_PRESET"]) {
+      assert.ok(stockPackerHelperSource.includes(`"${stockPackerBlocker}"`), `The stock packing helper must check ${stockPackerBlocker}`);
+    }
+    assert.doesNotMatch(stockPackerHelperSource, /setIniSetting|deleteFile|saveMaxFile/);
+    assertBalancedMaxScript(stockPackerHelperSource);
+    for (const stockPackingFile of ["SKILL.md", "skill.json", "references/model-packer-api.md", "references/stock-upload.md", "scripts/stock-packer.ms"]) {
+      assert.ok(maxPkgFilesSource.split(/\r?\n/).includes(`skills/max-ultra-stock-model-packing/${stockPackingFile}`), `Missing MaxPkg allowlist entry for ${stockPackingFile}`);
     }
     const generalSkillDocumentation = skillDocumentationParts[skillNames.indexOf("max-ultra-mcp")];
     assert.match(generalSkillDocumentation, /references\/code-rules\.md/);
