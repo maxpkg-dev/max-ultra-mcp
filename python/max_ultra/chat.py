@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 
 from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
@@ -733,6 +734,24 @@ class ChatInput(QtWidgets.QPlainTextEdit):
         themes.set_style(self, INPUT_STYLE)
         self.document().contentsChanged.connect(self.fit_height)
         self.focus_changed = None
+        self.attach_files = None
+        self.attach_image = None
+
+    def canInsertFromMimeData(self, source):
+        if (source.hasUrls() and any(url.isLocalFile() for url in source.urls())) or source.hasImage():
+            return True
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        """Dropped or pasted files and pictures are attached to the message instead of typed as paths."""
+        files = [url.toLocalFile() for url in source.urls() if url.isLocalFile()] if source.hasUrls() else []
+        if files and self.attach_files:
+            self.attach_files(files)
+            return
+        if source.hasImage() and self.attach_image:
+            self.attach_image(source.imageData())
+            return
+        super().insertFromMimeData(source)
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
@@ -837,6 +856,81 @@ class ModeSwitch(QtWidgets.QFrame):
 QUEUE_STYLE = "QFrame#chatQueue { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatQueue QLabel { background:transparent; }"
 
 
+class AttachmentBar(QtWidgets.QWidget):
+    """Files that go with the next message, as removable pills above the message box."""
+    changed = QtCore.Signal()
+
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.root = root
+        self.files = []
+        self.points = 11
+        self.layout_ = QtWidgets.QHBoxLayout(self)
+        self.layout_.setContentsMargins(0, 0, 0, 0)
+        self.layout_.setSpacing(4)
+        self.layout_.addStretch(1)
+        self.hide()
+
+    def add(self, path):
+        path = Path(path)
+        if path.is_file() and path not in self.files:
+            self.files.append(path)
+            self.rebuild()
+
+    def remove(self, path):
+        if path in self.files:
+            self.files.remove(path)
+            self.rebuild()
+
+    def take(self):
+        files, self.files = self.files, []
+        self.rebuild()
+        return files
+
+    def rebuild(self):
+        while self.layout_.count() > 1:
+            item = self.layout_.takeAt(0)
+            if item.widget():
+                item.widget().hide()
+                item.widget().deleteLater()
+        for path in self.files:
+            chip = QtWidgets.QToolButton()
+            chip.setText(path.name)
+            chip.setIcon(QtGui.QIcon(str(self.root / "assets/icons/close.svg")))
+            chip.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            chip.setLayoutDirection(Qt.RightToLeft)
+            chip.setToolTip("Remove " + path.name)
+            chip.setAccessibleName("Remove attachment " + path.name)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.clicked.connect(lambda checked=False, item=path: self.remove(item))
+            self.layout_.insertWidget(self.layout_.count() - 1, chip)
+        self.setVisible(bool(self.files))
+        self.set_points(self.points)
+        self.changed.emit()
+
+    def set_points(self, points):
+        self.points = points
+        for index in range(self.layout_.count() - 1):
+            chip = self.layout_.itemAt(index).widget()
+            height = max(16, round(points * 2.1))
+            set_font(chip, "QToolButton { background:@recessed_background; border:1px solid @field_border; border-radius:%dpx; padding:0px %dpx; color:@text; min-height:0; }" % (height // 2, max(4, height // 3)), points - 1)
+            chip.setFixedHeight(height)
+            chip.setIconSize(QtCore.QSize(height - 8, height - 8))
+
+
+def attachment_prompt(text, files):
+    """The agent reads attachments from their paths; the user sees only their names."""
+    if not files:
+        return text
+    return text + "\n\nAttached files (read them from these paths):\n" + "\n".join("- " + str(path) for path in files)
+
+
+def attachment_caption(text, files):
+    if not files:
+        return text
+    return (text + "\n\n" if text else "") + "Attached: " + ", ".join(path.name for path in files)
+
+
 class MessageQueue(QtWidgets.QFrame):
     """Messages written while the agent works; each is sent in turn and can be removed before it starts."""
     changed = QtCore.Signal()
@@ -847,6 +941,7 @@ class MessageQueue(QtWidgets.QFrame):
         self.setObjectName("chatQueue")
         themes.set_style(self, QUEUE_STYLE)
         self.items = []
+        self.files = []
         self.rows = []
         self.points = 11
         self.layout_ = QtWidgets.QVBoxLayout(self)
@@ -856,22 +951,27 @@ class MessageQueue(QtWidgets.QFrame):
         self.layout_.addWidget(self.title)
         self.hide()
 
-    def add(self, text):
+    def add(self, text, files=None):
         self.items.append(text)
+        self.files.append(list(files or []))
         self.rebuild()
 
     def remove(self, index):
         if 0 <= index < len(self.items):
             del self.items[index]
+            del self.files[index]
             self.rebuild()
 
     def take(self):
-        text = self.items.pop(0) if self.items else None
+        if not self.items:
+            return None, []
+        text, files = self.items.pop(0), self.files.pop(0)
         self.rebuild()
-        return text
+        return text, files
 
     def clear(self):
         self.items = []
+        self.files = []
         self.rebuild()
 
     def rebuild(self):
@@ -886,9 +986,9 @@ class MessageQueue(QtWidgets.QFrame):
             line = QtWidgets.QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             line.setSpacing(6)
-            label = QtWidgets.QLabel(first_line(text))
+            label = QtWidgets.QLabel(first_line(attachment_caption(text, self.files[index]).replace("\n\n", " - ")))
             label.setTextFormat(Qt.PlainText)
-            label.setToolTip(text)
+            label.setToolTip(attachment_caption(text, self.files[index]))
             label.setMinimumWidth(0)
             label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
             line.addWidget(label, 1)
@@ -992,6 +1092,9 @@ class ChatView(QtWidgets.QWidget):
         self.input.textChanged.connect(self.update_send_button)
         self.input.focus_changed = self.composer_focus
         composer.addWidget(self.input, 1, Qt.AlignVCenter)
+        self.attach_button = action(self.root, "paperclip", "Attach Files", self.choose_files)
+        self.attach_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.attach_button.setToolTip("Attach images, PDFs or other files; you can also drop files here or paste a picture")
         self.mic_button = action(self.root, "mic", "Dictate", self.dictate)
         self.mic_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.mic_button.setToolTip("Dictate with Windows voice typing (Win+H); speak, then press Enter to send")
@@ -1002,6 +1105,7 @@ class ChatView(QtWidgets.QWidget):
         self.composer_actions = QtWidgets.QHBoxLayout()
         self.composer_actions.setContentsMargins(0, 0, 0, 0)
         self.composer_actions.setSpacing(2)
+        self.composer_actions.addWidget(self.attach_button)
         self.composer_actions.addWidget(self.mic_button)
         self.composer_actions.addWidget(self.send_button)
         composer.addLayout(self.composer_actions)
@@ -1011,8 +1115,13 @@ class ChatView(QtWidgets.QWidget):
         holder.setContentsMargins(8, 6, 8, 8)
         self.queue = MessageQueue(self.root, self)
         self.queue.changed.connect(self.update_send_button)
+        self.attachments = AttachmentBar(self.root, self)
+        self.attachments.changed.connect(self.update_send_button)
+        self.input.attach_files = lambda files: [self.attachments.add(path) for path in files]
+        self.input.attach_image = self.attach_image
         holder.setSpacing(4)
         holder.addWidget(self.queue)
+        holder.addWidget(self.attachments)
         holder.addWidget(self.composer)
         field.addLayout(holder)
         self.following = True
@@ -1022,6 +1131,7 @@ class ChatView(QtWidgets.QWidget):
         self.timer.setInterval(50)
         self.timer.timeout.connect(self.tick)
         self.pending_next = False
+        self.setAcceptDrops(True)
         self.set_running(False)
         self.restore_history()
         self.rerender()
@@ -1258,19 +1368,19 @@ class ChatView(QtWidgets.QWidget):
         """While the agent works, text goes to the queue and an empty box means Stop; when idle, Send, or send the next queued message."""
         text = self.input.toPlainText().strip()
         if self.busy():
-            if text:
+            if text or self.attachments.files:
                 self.input.clear()
-                self.queue.add(text)
+                self.queue.add(text, self.attachments.take())
             elif self.sender() is not self.input:
                 self.stop()
-        elif text:
+        elif text or self.attachments.files:
             self.send()
         elif self.queue.items:
-            self.send_text(self.queue.take())
+            self.send_text(*self.queue.take())
 
     def update_send_button(self):
         busy = self.busy()
-        text = bool(self.input.toPlainText().strip())
+        text = bool(self.input.toPlainText().strip()) or bool(self.attachments.files)
         if busy and not text:
             label, icon, tip, style = "Stop", "square", "Stop the agent", DESTRUCTIVE_STYLE
         elif busy:
@@ -1287,16 +1397,18 @@ class ChatView(QtWidgets.QWidget):
 
     def send(self):
         text = self.input.toPlainText().strip()
-        if not text or self.busy():
+        if not (text or self.attachments.files) or self.busy():
             return
         self.input.clear()
-        self.send_text(text)
+        self.send_text(text, self.attachments.take())
 
-    def send_text(self, text):
-        if not text or self.busy():
+    def send_text(self, text, files=()):
+        files = [Path(path) for path in files or []]
+        if not (text or files) or self.busy():
             return
+        prompt = attachment_prompt(text or "Look at the attached files.", files)
         self.following = True
-        user = UserMessage(text)
+        user = UserMessage(attachment_caption(text, files))
         self.append(user)
         user.set_limits(self.scroll.viewport().width() - 28, self.points)
         adapter_class = adapter_for(self.client_id)
@@ -1315,7 +1427,7 @@ class ChatView(QtWidgets.QWidget):
         if self.run is not None:
             self.run.stop()
         try:
-            self.run = AgentRun(adapter, executable, text, self.session, system, Path(getattr(self.client, "state_directory", self.root)) / "chat")
+            self.run = AgentRun(adapter, executable, prompt, self.session, system, Path(getattr(self.client, "state_directory", self.root)) / "chat")
         except Exception as error:
             message.add_banner("Could not start {}: {}".format(adapter_class.label, error), "error")
             self.run = None
@@ -1325,6 +1437,39 @@ class ChatView(QtWidgets.QWidget):
         message.set_running(True)
         self.set_running(True)
         self.timer.start()
+
+    def choose_files(self):
+        files, _ = QtWidgets.QFileDialog.getOpenFileNames(self.window(), "Attach Files", "", "All files (*)")
+        for path in files:
+            self.attachments.add(path)
+        self.input.setFocus()
+
+    def attach_image(self, image):
+        """A pasted picture is saved as PNG in the chat folder, then attached like a file."""
+        image = QtGui.QImage(image)
+        if image.isNull():
+            return
+        folder = Path(getattr(self.client, "state_directory", self.root)) / "chat" / "attachments"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self.log("warning", "Pasted picture was not saved: {}".format(error))
+            return
+        path = folder / "pasted-{}.png".format(time.strftime("%Y%m%d-%H%M%S"))
+        number = 1
+        while path.exists():
+            number += 1
+            path = folder / "pasted-{}-{}.png".format(time.strftime("%Y%m%d-%H%M%S"), number)
+        if image.save(str(path), "PNG"):
+            self.attachments.add(path)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() or event.mimeData().hasImage():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        self.input.insertFromMimeData(event.mimeData())
+        event.acceptProposedAction()
 
     def dictate(self):
         """Windows voice typing types into the focused field, so focus the message box and open it with Win+H."""
@@ -1357,6 +1502,7 @@ class ChatView(QtWidgets.QWidget):
         self.messages = []
         self.pending_next = False
         self.queue.clear()
+        self.attachments.take()
         self.empty.show()
         self.set_running(False)
         self.save_history()
@@ -1413,7 +1559,7 @@ class ChatView(QtWidgets.QWidget):
             self.timer.stop()
             if self.pending_next:
                 self.pending_next = False
-                self.send_text(self.queue.take())
+                self.send_text(*self.queue.take())
             else:
                 self.update_send_button()
 
@@ -1427,8 +1573,9 @@ class ChatView(QtWidgets.QWidget):
             button.setFixedHeight(small)
             button.setIconSize(QtCore.QSize(small - 10, small - 10))
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.mic_button.setFixedSize(button_size, button_size)
-        self.mic_button.setIconSize(QtCore.QSize(glyph, glyph))
+        for button in (self.attach_button, self.mic_button):
+            button.setFixedSize(button_size, button_size)
+            button.setIconSize(QtCore.QSize(glyph, glyph))
         for button in (self.new_button, self.send_button):
             button.setProperty("ultraCompact", tiny)
             button.setProperty("largeControls", large)
@@ -1480,6 +1627,7 @@ class ChatView(QtWidgets.QWidget):
     def rerender(self):
         set_font(self.input, INPUT_STYLE, self.points)
         self.queue.set_points(self.points)
+        self.attachments.set_points(self.points)
         set_font(self.empty_label, "QLabel { color:@muted_text; background:transparent; }", self.points)
         for chip in self.suggestions:
             set_font(chip, CHIP_STYLE.replace("%PADDING%", "12px"), self.points)

@@ -223,6 +223,29 @@ def run():
         pump(application, view)
         assert ScriptedRun.started[-1][0] == "Fourth task" and not view.queue.items and not view.queue.isVisible()
         view.new_chat()
+        # Dropped files and pasted pictures are attached: the agent gets their paths, the bubble only their names.
+        document = folder / "chair-dimensions.pdf"
+        document.write_bytes(b"%PDF-1.4 fixture")
+        dropped = QtCore.QMimeData()
+        dropped.setUrls([QtCore.QUrl.fromLocalFile(str(document))])
+        view.input.insertFromMimeData(dropped)
+        picture = QtGui.QImage(8, 8, QtGui.QImage.Format_ARGB32)
+        picture.fill(QtGui.QColor("#a07040"))
+        pasted = QtCore.QMimeData()
+        pasted.setImageData(picture)
+        view.input.insertFromMimeData(pasted)
+        assert len(view.attachments.files) == 2 and view.attachments.isVisible() and view.input.toPlainText() == ""
+        pasted_file = view.attachments.files[1]
+        assert pasted_file.parent == folder / "chat" / "attachments" and pasted_file.suffix == ".png" and pasted_file.is_file()
+        view.input.setPlainText("Model this chair")
+        view.send_or_stop()
+        prompt = ScriptedRun.started[-1][0]
+        assert prompt.startswith("Model this chair") and str(document) in prompt and str(pasted_file) in prompt
+        bubble = [widget for widget in view.messages if isinstance(widget, chat.UserMessage)][-1]
+        assert "chair-dimensions.pdf" in bubble.label.text() and str(folder) not in bubble.label.text()
+        assert not view.attachments.files and not view.attachments.isVisible()
+        pump(application, view)
+        view.new_chat()
         # The microphone focuses the message box and opens Windows voice typing; no keys are sent in the fixture.
         pressed = []
         original_press = chat.press_voice_typing

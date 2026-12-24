@@ -19,11 +19,12 @@ SYSTEM_PROMPT = (
     "You are answering inside the chat of the Max Ultra MCP panel in Autodesk 3ds Max {year}. "
     "The user is looking at this 3ds Max window, process id {pid}. Work in it through the Max Ultra MCP tools. "
     "Start with max_list_instances; if several instances are connected, select the one with process id {pid}. "
+    "Work as in a normal session: open web pages the user links, search the web, and read attached files such as images and PDFs from the paths given. "
     "Reply in the language of the user. Keep replies short and use Markdown: bold, lists, tables and fenced code blocks with a language. "
     "Never print secrets or full local paths of the user."
 )
 # Claude Code loads deferred tool schemas through ToolSearch; that bookkeeping is not a step the user cares about.
-HIDDEN_TOOLS = {"ToolSearch"}
+HIDDEN_TOOLS = {"ToolSearch", "SubagentHandback"}
 UNSAFE_FOR_SHIM = re.compile(r'["%^&|<>!\r\n]')
 
 
@@ -101,7 +102,9 @@ class ClaudeCode(Adapter):
 
     def command(self, executable, prompt, session, system):
         arguments = [executable, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                     "--allowedTools", "mcp__" + SERVER, "--append-system-prompt", system]
+                     # The same automatic permission mode as an interactive session: web pages, files and commands
+                     # work without prompts, and risky actions are refused. Max Ultra MCP tools are always allowed.
+                     "--permission-mode", "auto", "--allowedTools", "mcp__" + SERVER, "--append-system-prompt", system]
         return arguments + (["--resume", session] if session else [])
 
     def parse(self, event):

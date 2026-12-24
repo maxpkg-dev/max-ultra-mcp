@@ -87,6 +87,7 @@ class AdapterTests(unittest.TestCase):
     def test_claude_command_resumes_and_allows_only_our_tools(self):
         command = ClaudeCode().command("claude.exe", "ignored", "abc", "system")
         self.assertEqual(command[command.index("--allowedTools") + 1], "mcp__max-ultra-mcp")
+        self.assertEqual(command[command.index("--permission-mode") + 1], "auto")
         self.assertEqual(command[-2:], ["--resume", "abc"])
         self.assertNotIn("ignored", command)
         self.assertNotIn("--resume", ClaudeCode().command("claude.exe", "", "", "system"))
