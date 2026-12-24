@@ -912,10 +912,16 @@ class ChatView(QtWidgets.QWidget):
         self.mic_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.mic_button.setToolTip("Dictate with Windows voice typing (Win+H); speak, then press Enter to send")
         self.mic_button.setAccessibleName("Dictate with Windows voice typing")
-        composer.addWidget(self.mic_button, 0, Qt.AlignBottom)
         self.send_button = action(self.root, "send", "Send", self.send_or_stop)
         self.send_button.setFocusPolicy(Qt.StrongFocus)
-        composer.addWidget(self.send_button, 0, Qt.AlignBottom)
+        # The microphone sits right beside Send, as one group of message box actions.
+        self.composer_actions = QtWidgets.QHBoxLayout()
+        self.composer_actions.setContentsMargins(0, 0, 0, 0)
+        self.composer_actions.setSpacing(2)
+        self.composer_actions.addWidget(self.mic_button)
+        self.composer_actions.addWidget(self.send_button)
+        composer.addLayout(self.composer_actions)
+        composer.setAlignment(self.composer_actions, Qt.AlignBottom)
         holder = QtWidgets.QVBoxLayout()
         self.holder = holder
         holder.setContentsMargins(8, 6, 8, 8)
@@ -1337,6 +1343,7 @@ class ChatView(QtWidgets.QWidget):
         self.holder.setContentsMargins(side, gap, side, side)
         self.composer_layout.setContentsMargins(side, inner, inner, inner)
         self.composer_layout.setSpacing(side)
+        self.composer_actions.setSpacing(inner)
 
     def set_points(self, points):
         if points == self.points:
