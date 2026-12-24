@@ -1151,7 +1151,12 @@ class Panel(Window):
         self.mode_switch = ModeSwitch()
         self.mode_switch.changed.connect(self.set_mode)
         status_row.addWidget(self.mode_switch)
+        self.status_row = status_row
         self.outer.addLayout(status_row)
+        # A tiny panel has no room beside the scene pills; the switch moves here.
+        self.mode_row = QtWidgets.QHBoxLayout()
+        self.mode_row.setContentsMargins(0, 0, 0, 0)
+        self.outer.addLayout(self.mode_row)
         self.filters = QtWidgets.QWidget()
         filters = QtWidgets.QHBoxLayout(self.filters)
         filters.setContentsMargins(0, 0, 0, 0)
@@ -1379,7 +1384,11 @@ class Panel(Window):
         for label in (self.scene_label, self.support, self.storage_error):
             themes.set_style(label, 'font-size:{}pt;'.format(8 if tiny else 18 if extra_large else 14 if large else 11) + ('color:@storage_error;' if label is self.storage_error else ''))
         self.support.update_text()
-        self.mode_switch.set_compact(tiny or self.width() < 520)
+        self.mode_switch.set_compact(tiny or self.width() < 520, tiny)
+        row = self.mode_row if tiny else self.status_row
+        if row.indexOf(self.mode_switch) < 0:
+            (self.status_row if tiny else self.mode_row).removeWidget(self.mode_switch)
+            row.addWidget(self.mode_switch, 1 if tiny else 0)
         self.chat.set_controls(button_size, 14 if tiny else 34 if extra_large else 26 if large else 20, tiny, large, extra_large)
         self.top_row.invalidate()
 

@@ -11,7 +11,7 @@ import re
 from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
 from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE
-from .skills_window import FilterChip, StatusBanner, CHIP_STYLE
+from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
 from .agents import ADAPTERS, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
@@ -394,6 +394,8 @@ class MarkdownSegment(AutoHeightBrowser):
         if text == self.source and points == self.points and not force:
             return
         self.source, self.points = text, points
+        # The widget's style sheet font wins over the document default, so set both.
+        set_font(self, "QTextBrowser { background:transparent; border:none; padding:0; color:@field_text; }", points)
         font = QtGui.QFont("Segoe UI")
         font.setPointSizeF(points)
         self.document().setDefaultFont(font)
@@ -782,9 +784,16 @@ class ModeSwitch(QtWidgets.QWidget):
         if notify and changed:
             self.changed.emit(mode)
 
-    def set_compact(self, compact):
+    def set_compact(self, compact, tiny=False):
+        """Tiny panels put the switch on its own row, so both chips share the width at the panel's small type."""
+        self.layout().setSpacing(3 if tiny else 6)
         for chip in self.chips.values():
-            chip.set_compact(compact)
+            if tiny:
+                themes.set_style(chip, CHIP_STYLE.replace("%PADDING%", "4px").replace("border-radius:11px", "border-radius:8px").replace("padding:2px", "padding:0px").replace("min-height:18px", "min-height:14px").replace("QToolButton {", "QToolButton { font-size:8pt;", 1))
+                chip.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            else:
+                chip.set_compact(compact)
+                chip.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
 
 
 class ChatView(QtWidgets.QWidget):
@@ -897,6 +906,8 @@ class ChatView(QtWidgets.QWidget):
         self.empty_label.linkActivated.connect(self.open_link)
         layout.addWidget(self.empty_label)
         grid = QtWidgets.QGridLayout()
+        self.suggestion_grid = grid
+        self.suggestion_columns = 2
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
         self.suggestions = []
@@ -941,6 +952,10 @@ class ChatView(QtWidgets.QWidget):
         buttons.addStretch(1)
         self.confirm_no = action(self.root, "close", "Cancel", self.cancel_suggestion)
         self.confirm_yes = action(self.root, "check", "Yes, Change the Scene", self.accept_suggestion)
+        # Grey buttons look dirty on the warning card: Yes is green, Cancel is red, both small.
+        themes.set_style(self.confirm_no, DESTRUCTIVE_STYLE)
+        themes.set_style(self.confirm_yes, INSTALL_STYLE)
+        buttons.setSpacing(6)
         buttons.addWidget(self.confirm_no)
         buttons.addWidget(self.confirm_yes)
         layout.addLayout(buttons)
@@ -1089,6 +1104,7 @@ class ChatView(QtWidgets.QWidget):
         self.session = ""
         for widget in self.messages:
             self.list.removeWidget(widget)
+            widget.hide()
             widget.deleteLater()
         self.messages = []
         self.empty.show()
@@ -1149,6 +1165,14 @@ class ChatView(QtWidgets.QWidget):
 
     def set_controls(self, button_size, glyph, tiny, large, extra_large):
         """Follow the panel's size tier: the same button heights, icons and scrollbars as the rest of the window."""
+        for button in (self.confirm_no, self.confirm_yes):
+            small = 20 if tiny else 34 if extra_large else 28 if large else 24
+            base = DESTRUCTIVE_STYLE if button is self.confirm_no else INSTALL_STYLE
+            type_size = 8 if tiny else 14 if extra_large else 12 if large else 10
+            themes.set_style(button, base + " QToolButton { font-size:%dpt; min-height:0; padding:0px %dpx; border-radius:%dpx; }" % (type_size, 4 if tiny else 9, 4 if tiny else 6))
+            button.setFixedHeight(small)
+            button.setIconSize(QtCore.QSize(small - 10, small - 10))
+            button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         for button in (self.new_button, self.send_button):
             button.setProperty("ultraCompact", tiny)
             button.setProperty("largeControls", large)
@@ -1165,6 +1189,14 @@ class ChatView(QtWidgets.QWidget):
             control.setProperty("scrollDensity", "tiny" if tiny else "normal")
             control.style().unpolish(control)
             control.style().polish(control)
+        if not hasattr(self, "picker_style"):
+            self.picker_style = self.picker._theme_style
+        themes.set_style(self.picker, self.picker_style + (" QComboBox { font-size:8pt; padding-top:0px; padding-bottom:0px; }" if tiny else ""))
+        self.picker.setMaximumHeight(24 if tiny else 16777215)
+        self.confirm_yes.setText("Yes" if tiny else "Yes, Change the Scene")
+        self.confirm_yes.setToolTip("Yes, change the scene")
+        # A wrapped placeholder would read as two broken lines in a tiny panel.
+        self.input.setPlaceholderText("Ask the agent" if tiny else "Ask the agent to work in this scene")
         margin = 6 if tiny else 18 if extra_large else 14
         self.list.setContentsMargins(margin, margin - 2, margin, margin - 2)
 
@@ -1194,8 +1226,20 @@ class ChatView(QtWidgets.QWidget):
             widget.refresh_formats()
         self.rerender()
 
+    def arrange_suggestions(self):
+        """Two columns while both labels fit, one column in a narrow panel."""
+        columns = 2 if self.width() >= 420 else 1
+        if columns == self.suggestion_columns:
+            return
+        self.suggestion_columns = columns
+        for chip in self.suggestions:
+            self.suggestion_grid.removeWidget(chip)
+        for index, chip in enumerate(self.suggestions):
+            self.suggestion_grid.addWidget(chip, index // columns, index % columns)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.arrange_suggestions()
         width = self.scroll.viewport().width() - 28
         for widget in self.messages:
             if isinstance(widget, UserMessage):

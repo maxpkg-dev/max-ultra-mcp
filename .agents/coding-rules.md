@@ -63,6 +63,7 @@ Data-only metadata files are exempt when their format does not support comments.
 
 - Keep the panel compact and readable: concise status/context lines above one tall, full-width activity log.
 - The activity log is a paged Qt table backed by the full session journal, with category colors, responsive wrapping, rounded corners and conditional scroll-to-latest behavior. See docs/UI_DESIGN.md.
+- Before building or changing any window, page or control, read "Rules for every new window, page or control" in docs/UI_DESIGN.md: everything scales with the window down to the smallest tier, fonts go through style sheets, nothing is clipped, no grey buttons on colored surfaces, and screenshots at the narrowest and a normal width are checked before the work is reported.
 - Do not add a redundant recent-errors group. Preserve keyboard/readability accessibility and responsive resizing.
 - Perform every Qt/3ds Max UI mutation on the Max main thread.
 
