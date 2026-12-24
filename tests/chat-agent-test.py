@@ -6,6 +6,8 @@
 import json
 import os
 import pathlib
+import shutil
+from pathlib import Path
 import sys
 import tempfile
 import time
@@ -103,11 +105,54 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(adapter.session, "th")
         self.assertEqual([event["kind"] for event in events], ["session", "thinking", "tool", "tool", "tool_done", "text", "done"])
         self.assertEqual(events[2]["detail"], "Table")
-        self.assertEqual(Codex().command("codex.exe", "", "th", "s")[-3:], ["resume", "th", "-"])
+        resumed = Codex().command("codex.exe", "", "th", "s")
+        self.assertEqual(resumed[1:3], ["exec", "resume"])
+        self.assertEqual(resumed[-2:], ["th", "-"])
+        self.assertEqual(resumed[resumed.index("--approvals-reviewer") + 1], "auto-review")
+        self.assertEqual(resumed[resumed.index("--web-search") + 1], "live")
+        first = Codex().command("codex.exe", "", "", "s")
+        self.assertIn("--approve-for-me", first)
+        self.assertNotIn("resume", first)
+        self.assertEqual(first[-1], "-")
+        steps = [event for line in (
+            {"type": "item.started", "item": {"id": "w", "type": "web_search", "query": "", "action": {"type": "other"}}},
+            {"type": "item.completed", "item": {"id": "w", "type": "web_search", "query": "https://www.ikea.com/chair", "action": {"type": "open_page", "url": "https://www.ikea.com/chair"}}},
+            {"type": "item.started", "item": {"id": "j", "type": "mcp_tool_call", "server": "code_mode", "tool": "js"}}) for event in Codex().parse(line)]
+        self.assertEqual([(event["kind"], event.get("name"), event.get("detail")) for event in steps],
+                         [("tool", "web search", ""), ("tool", "open page", "ikea.com/chair"), ("tool_done", None, "")])
         self.assertTrue(adapter.prepare("hi", "", "context").startswith("context"))
         self.assertEqual(adapter.prepare("hi", "th", "context"), "hi")
         failed = Codex().parse({"type": "turn.failed", "error": {"message": "401 Unauthorized"}})[0]
         self.assertIn("not signed in", failed["error"])
+
+    def test_codex_images_and_model(self):
+        folder = Path(tempfile.mkdtemp())
+        try:
+            picture = folder / "photo.png"
+            picture.write_bytes(b"png")
+            document = folder / "plan.pdf"
+            document.write_bytes(b"pdf")
+            prompt = "Model it\n\n" + agents.ATTACHMENT_HEADER + "\n- " + str(picture) + "\n- " + str(document)
+            command = Codex().command("codex.exe", prompt, "", "s")
+            self.assertIn("--image=" + str(picture), command)
+            self.assertFalse(any(str(document) in argument for argument in command))
+            home = folder / "codex"
+            home.mkdir()
+            (home / "config.toml").write_text('model = "app-only-model"\n[profiles.x]\nmodel = "other"\n', encoding="utf-8")
+            (home / "models_cache.json").write_text(json.dumps({"models": [{"slug": "hidden", "visibility": "hide"}, {"slug": "listed", "visibility": "list"}]}), encoding="utf-8")
+            previous = os.environ.get("CODEX_HOME")
+            os.environ["CODEX_HOME"] = str(home)
+            try:
+                self.assertEqual(agents.codex_model(), "listed")
+                (home / "config.toml").write_text('model = "listed"\n', encoding="utf-8")
+                self.assertEqual(agents.codex_model(), "")
+            finally:
+                if previous is None:
+                    os.environ.pop("CODEX_HOME", None)
+                else:
+                    os.environ["CODEX_HOME"] = previous
+        finally:
+            shutil.rmtree(str(folder), ignore_errors=True)
 
     def test_opencode_events(self):
         adapter = OpenCode()

@@ -15,7 +15,7 @@ from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
 from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
-from .agents import ADAPTERS, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
+from .agents import ADAPTERS, ATTACHMENT_HEADER, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
 # (label, prompt, what changes in the scene or "" for read-only). A suggestion that changes the scene asks first.
@@ -695,7 +695,7 @@ class AssistantMessage(QtWidgets.QWidget):
         return "\n\n".join(part.text for part in self.parts if isinstance(part, TextPart))
 
 
-IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+IMAGE_SUFFIXES = AGENT_IMAGE_SUFFIXES
 
 
 class UserMessage(QtWidgets.QWidget):
@@ -1007,7 +1007,7 @@ def attachment_prompt(text, files):
     """The agent reads attachments from their paths; the user sees only their names."""
     if not files:
         return text
-    return text + "\n\nAttached files (read them from these paths):\n" + "\n".join("- " + str(path) for path in files)
+    return text + "\n\n" + ATTACHMENT_HEADER + "\n" + "\n".join("- " + str(path) for path in files)
 
 
 def attachment_caption(text, files):

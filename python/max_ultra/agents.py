@@ -13,6 +13,46 @@ import subprocess
 import threading
 
 SERVER = "max-ultra-mcp"
+# The chat lists attached files after this line; adapters that take pictures as arguments read the paths back from it.
+ATTACHMENT_HEADER = "Attached files (read them from these paths):"
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+
+
+def attached_images(prompt):
+    paths = []
+    lines = str(prompt or "").splitlines()
+    if ATTACHMENT_HEADER in lines:
+        for line in lines[lines.index(ATTACHMENT_HEADER) + 1:]:
+            if not line.startswith("- "):
+                break
+            path = line[2:].strip()
+            if path.lower().endswith(IMAGE_SUFFIXES) and os.path.isfile(path):
+                paths.append(path)
+    return paths
+
+
+def codex_model():
+    """The model from the user's Codex config, or the first listed one when Codex's own model list does not offer it.
+
+    The desktop app may set a model that a ChatGPT account cannot use from the command line; Codex then fails every turn.
+    """
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("USERPROFILE", ""), ".codex")
+    try:
+        with open(os.path.join(home, "config.toml"), encoding="utf-8") as handle:
+            match = re.search(r'(?m)^\s*model\s*=\s*"([^"]+)"', handle.read().split("\n[", 1)[0])
+        configured = match.group(1) if match else ""
+    except OSError:
+        configured = ""
+    try:
+        with open(os.path.join(home, "models_cache.json"), encoding="utf-8") as handle:
+            models = json.load(handle).get("models") or []
+    except (OSError, ValueError, AttributeError):
+        return ""
+    slugs = [model.get("slug") for model in models if isinstance(model, dict)]
+    if not configured or configured in slugs:
+        return ""
+    listed = [model.get("slug") for model in models if isinstance(model, dict) and model.get("visibility") == "list" and model.get("slug")]
+    return listed[0] if listed else ""
 # Everything the agent is told about where it runs. It is passed on the command line, so it must stay free of
 # characters a .cmd shim would interpret.
 SYSTEM_PROMPT = (
@@ -170,8 +210,13 @@ class Codex(Adapter):
 
     def command(self, executable, prompt, session, system):
         # Codex has no separate system prompt switch; the context goes in front of the first message only.
-        arguments = [executable, "exec", "--json", "--skip-git-repo-check"]
-        return arguments + (["resume", session, "-"] if session else ["-"])
+        # Live web search and automatic review of approvals make it work like an interactive session without prompts.
+        model = codex_model()
+        options = ["--json", "--skip-git-repo-check", "--web-search", "live"] + (["-m", model] if model else [])
+        options += ["--image=" + path for path in attached_images(prompt)]
+        if session:
+            return [executable, "exec", "resume"] + options + ["--approvals-reviewer", "auto-review", session, "-"]
+        return [executable, "exec"] + options + ["--approve-for-me", "-"]
 
     def prepare(self, prompt, session, system):
         return prompt if session else system + "\n\n" + prompt
@@ -184,6 +229,15 @@ class Codex(Adapter):
         if kind == "turn.started":
             return [{"kind": "thinking"}]
         item = event.get("item") or {}
+        if kind in ("item.started", "item.completed") and item.get("type") == "web_search":
+            action = item.get("action") or {}
+            detail = re.sub(r"^https?://(www\.)?", "", str(action.get("url") or item.get("query") or ""))
+            name = "open page" if action.get("type") == "open_page" else "web search"
+            events = [{"kind": "tool", "id": item.get("id", ""), "name": name, "detail": first_line(detail, 80)}]
+            return events + ([{"kind": "tool_done", "id": item.get("id", ""), "ok": True, "detail": ""}] if kind == "item.completed" else [])
+        if item.get("type") == "mcp_tool_call" and item.get("tool") == "js" and item.get("server") != SERVER:
+            # Codex's own code runner around its tools, not a step of the user's task.
+            return []
         if kind in ("item.started", "item.completed") and item.get("type") == "mcp_tool_call":
             name = short_tool_name(item.get("tool"))
             if kind == "item.started":
@@ -245,6 +299,11 @@ class OpenCode(Adapter):
 ADAPTERS = (ClaudeCode, Codex, OpenCode)
 
 
+def package_version(name):
+    match = re.match(r"[^_]+_([0-9.]+)_", name)
+    return tuple(int(part) for part in match.group(1).split(".")) if match else ()
+
+
 def candidates(adapter):
     """The same places AI Client Setup looks: PATH, the native installers, then npm shims."""
     name = adapter.executable
@@ -256,6 +315,24 @@ def candidates(adapter):
         yield os.path.join(home, ".local", "bin", name + ".exe")
     if adapter is Codex and local:
         yield os.path.join(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe")
+    if adapter is Codex:
+        # The Codex desktop app carries its own command-line Codex; the newest package comes first.
+        packages = os.path.join(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", r"C:\Program Files"), "WindowsApps")
+        try:
+            names = sorted((name for name in os.listdir(packages) if name.startswith("OpenAI.Codex_")), key=package_version, reverse=True)
+        except OSError:
+            names = []
+        for name in names:
+            yield os.path.join(packages, name, "app", "resources", "codex.exe")
+        if local:
+            folder = os.path.join(local, "OpenAI", "Codex", "bin")
+            try:
+                builds = sorted((os.path.join(folder, name, "codex.exe") for name in os.listdir(folder)),
+                                key=lambda path: os.path.getmtime(path) if os.path.isfile(path) else 0, reverse=True)
+            except OSError:
+                builds = []
+            for path in builds:
+                yield path
     if adapter is OpenCode and home:
         yield os.path.join(home, ".opencode", "bin", "opencode.exe")
     if appdata:

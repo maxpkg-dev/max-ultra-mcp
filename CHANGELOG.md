@@ -6,6 +6,7 @@
 - Added: A microphone button in the chat opens Windows voice typing (Win+H) for the message box, so you can dictate to the agent. The conversation is saved and comes back, with the same agent session, after the panel restarts.
 - Added: Messages written while the agent works go to a queue above the message box and are sent one by one when it finishes. Each can be removed before it starts; Stop or an error pauses the queue until you press Send Queued.
 - Added: The chat works like a normal Claude Code session: the agent runs in automatic permission mode, so it can open web pages you link, search the web and read files, and risky actions are refused. Attach images, PDFs and other files with the paperclip, by dropping them on the chat or by pasting a picture.
+- Added: Codex in the chat also gets live web search, automatic review of approvals and attached pictures. The command-line Codex that comes with the Codex desktop app is found automatically, and a model that only the desktop app may use is replaced with one Codex lists for the command line.
 - Changed: Hide Panel is a small button at the end of the scene details row, away from the close button.
 
 ## 1.8.0 - 2026-12-24
