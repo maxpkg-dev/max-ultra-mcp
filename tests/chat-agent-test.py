@@ -162,9 +162,10 @@ class AdapterTests(unittest.TestCase):
             os.environ["CODEX_HOME"] = str(home)
             try:
                 self.assertEqual(agents.codex_model(), "listed")
-                self.assertEqual([value for value, _ in Codex.models()], ["listed"])
-                self.assertEqual(Codex.default_model(), "listed")
-                self.assertEqual(Codex.default_effort("listed"), "high")
+                self.assertEqual([value for value, _ in Codex.models()], ["", "listed"])
+                self.assertEqual(Codex.default_model(), "")
+                self.assertEqual(Codex.efforts(""), ["", "low", "high"])
+                self.assertEqual(Codex.default_effort(""), "high")
                 (home / "config.toml").write_text('model = "listed"\n', encoding="utf-8")
                 self.assertEqual(agents.codex_model(), "")
             finally:

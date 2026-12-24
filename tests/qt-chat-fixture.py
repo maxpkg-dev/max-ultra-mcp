@@ -268,15 +268,19 @@ def run():
         QtCore.QThread.msleep(200)
         application.processEvents()
         chat.press_voice_typing = original_press
-        assert pressed and view.mic_button.height() == view.send_button.height()
+        assert pressed and view.mic_button.height() == view.model_picker.height() < view.send_button.height()
         # The agent picker and New Chat share one height.
         assert view.picker.height() == view.new_button.height()
         # Model and effort pickers follow the agent, sit beside it in a wide panel and reach the agent's command.
         assert [view.model_picker.itemData(index) for index in range(view.model_picker.count())] == ["", "fable", "opus", "sonnet", "haiku"]
-        assert view.effort_picker.count() == 6 and view.model_picker.height() == view.picker.height() == view.effort_picker.height()
-        assert view.toolbar.indexOf(view.model_picker) == 1 and view.toolbar.indexOf(view.effort_picker) == 2
+        assert view.model_picker.currentText() == "Auto" and view.effort_picker.currentText() == "Auto" and view.effort_picker.count() == 6
+        # Under the message box, miniature and as wide as the chosen text, with the microphone beside them.
+        assert [view.options_bar.indexOf(widget) for widget in (view.model_picker, view.effort_picker, view.mic_button)] == [0, 1, 2]
+        assert view.toolbar.indexOf(view.model_picker) < 0 and view.model_picker.height() == view.effort_picker.height() < view.picker.height()
+        narrow = view.model_picker.width()
         view.model_picker.setCurrentIndex(view.model_picker.findData("opus"))
         view.effort_picker.setCurrentIndex(view.effort_picker.findData("high"))
+        assert view.model_picker.width() != narrow and view.model_picker.width() < 120
         assert saved["chat"]["model_claudeCode"] == "opus" and saved["chat"]["effort_claudeCode"] == "high"
         view.input.setPlainText("Use the chosen model")
         view.send_or_stop()
@@ -291,8 +295,8 @@ def run():
         assert panel.top_row.indexOf(panel.mode_switch) >= 0 and panel.status_row.indexOf(panel.hide_button) >= 0
         assert panel.mode_switch.chips["activity"].width() == panel.mode_switch.chips["chat"].width() and panel.mode_switch.height() == panel.ai.height()
         assert all(panel.mode_switch.contentsRect().contains(chip.geometry()) for chip in panel.mode_switch.chips.values())
-        assert view.options_row.indexOf(view.model_picker) == 0 and view.toolbar.indexOf(view.model_picker) < 0
-        assert view.model_picker.width() > view.effort_picker.width() > 0 and view.model_picker.height() == view.picker.height()
+        assert view.model_picker.height() == view.mic_button.height() < view.picker.height()
+        assert view.model_picker.geometry().right() < view.effort_picker.geometry().left() < view.mic_button.geometry().left()
         assert view.points == 8 and all(segment.points == 8 for segment in view.findChildren(chat.MarkdownSegment) if segment.source and segment.isVisibleTo(view))
         view.new_chat()
         application.processEvents()

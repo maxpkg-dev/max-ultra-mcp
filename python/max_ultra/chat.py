@@ -533,6 +533,56 @@ class TextPart(QtWidgets.QWidget):
                 widget.render(text, language, points, force)
 
 
+class MiniCombo(ThemedComboBox):
+    """A small borderless picker under the message box, as wide as its text."""
+    def __init__(self, root, parent=None):
+        super().__init__(root, parent)
+        self.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor)
+        self.pad = 5
+        self.arrow = 10
+        self.points = 9
+        self.set_size(20, 9)
+        self.currentIndexChanged.connect(lambda index: self.fit_width())
+
+    def fit_width(self):
+        """As wide as the chosen entry, not the longest one in the list."""
+        # Measured with the style sheet's type size: the widget's own font may not be updated yet.
+        font = QtGui.QFont(self.font())
+        font.setPointSizeF(self.points)
+        metrics = QtGui.QFontMetrics(font)
+        text = self.currentText()
+        width = metrics.horizontalAdvance(text) if hasattr(metrics, "horizontalAdvance") else metrics.width(text)
+        self.setFixedWidth(width + self.pad + self.arrow + 6 + 4)
+
+    def set_size(self, height, points):
+        self.points = points
+        self.arrow = max(8, int(height * 0.5))
+        set_font(self, "QComboBox { background:transparent; border:none; border-radius:%dpx; color:@muted_text; padding:0px 0px 0px %dpx; min-height:0; }"
+                       " QComboBox:hover, QComboBox:on { background:@recessed_background; color:@text; }"
+                       " QComboBox::drop-down { width:%dpx; border:none; background:transparent; } QComboBox::down-arrow { image:none; }"
+                       % (max(4, height // 4), self.pad, self.arrow + 6), points)
+        self.setFixedHeight(height)
+        self.view().setMinimumWidth(metrics_width(self, [self.itemText(index) for index in range(self.count())]) + 36)
+        self.fit_width()
+
+    def paintEvent(self, event):
+        QtWidgets.QComboBox.paintEvent(self, event)
+        color = themes.style("@muted_text" if self.isEnabled() else "@disabled_text")
+        renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(self.arrow_source.replace("currentColor", color).encode("utf-8")))
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        renderer.render(painter, QtCore.QRectF(self.width() - self.arrow - 4, (self.height() - self.arrow) / 2, self.arrow, self.arrow))
+        painter.end()
+
+
+def metrics_width(widget, texts):
+    metrics = widget.fontMetrics()
+    measure = metrics.horizontalAdvance if hasattr(metrics, "horizontalAdvance") else metrics.width
+    return max([measure(text) for text in texts] or [0])
+
+
 def format_seconds(seconds):
     seconds = max(0.0, float(seconds))
     if seconds < 10:
@@ -1216,29 +1266,19 @@ class ChatView(QtWidgets.QWidget):
         self.picker.setCurrentIndex(max(0, self.picker.findData(self.client_id)))
         self.picker.currentIndexChanged.connect(self.choose_client)
         toolbar.addWidget(self.picker)
-        # Model and effort for the selected agent. In a narrow panel they move to their own row under the toolbar.
-        self.model_picker = ThemedComboBox(self.root)
+        # Model and effort for the selected agent sit small under the message box, next to the microphone.
+        self.model_picker = MiniCombo(self.root)
         self.model_picker.setAccessibleName("Model")
         self.model_picker.setToolTip("Model the agent uses")
-        self.effort_picker = ThemedComboBox(self.root)
+        self.effort_picker = MiniCombo(self.root)
         self.effort_picker.setAccessibleName("Effort")
         self.effort_picker.setToolTip("How hard the agent thinks: higher is slower and uses more tokens")
-        for combo in (self.model_picker, self.effort_picker):
-            combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
         self.model_picker.currentIndexChanged.connect(self.choose_model)
         self.effort_picker.currentIndexChanged.connect(self.choose_effort)
-        toolbar.addWidget(self.model_picker)
-        toolbar.addWidget(self.effort_picker)
         toolbar.addStretch(1)
         self.new_button = action(self.root, "plus", "New Chat", self.new_chat)
         toolbar.addWidget(self.new_button)
         field.addLayout(toolbar)
-        self.options_row = QtWidgets.QHBoxLayout()
-        self.options_row.setContentsMargins(8, 0, 8, 6)
-        self.options_row.setSpacing(8)
-        field.addLayout(self.options_row)
-        self.options_wrapped = False
-        self.fill_model_pickers()
         rule = QtWidgets.QFrame()
         rule.setFixedHeight(1)
         themes.set_style(rule, "background:@journal_border; border:none;")
@@ -1288,7 +1328,6 @@ class ChatView(QtWidgets.QWidget):
         self.composer_actions.setContentsMargins(0, 0, 0, 0)
         self.composer_actions.setSpacing(2)
         self.composer_actions.addWidget(self.attach_button)
-        self.composer_actions.addWidget(self.mic_button)
         self.composer_actions.addWidget(self.send_button)
         composer.addLayout(self.composer_actions)
         composer.setAlignment(self.composer_actions, Qt.AlignBottom)
@@ -1305,7 +1344,16 @@ class ChatView(QtWidgets.QWidget):
         holder.addWidget(self.queue)
         holder.addWidget(self.attachments)
         holder.addWidget(self.composer)
+        self.options_bar = QtWidgets.QHBoxLayout()
+        self.options_bar.setContentsMargins(0, 0, 0, 0)
+        self.options_bar.setSpacing(2)
+        self.options_bar.addWidget(self.model_picker)
+        self.options_bar.addWidget(self.effort_picker)
+        self.options_bar.addWidget(self.mic_button)
+        self.options_bar.addStretch(1)
+        holder.addLayout(self.options_bar)
         field.addLayout(holder)
+        self.fill_model_pickers()
         self.following = True
         self.scroll.verticalScrollBar().valueChanged.connect(self.track_follow)
         self.scroll.verticalScrollBar().rangeChanged.connect(self.keep_following)
@@ -1477,7 +1525,6 @@ class ChatView(QtWidgets.QWidget):
         self.effort_picker.setCurrentIndex(index)
         self.effort_picker.setVisible(self.effort_picker.count() > 0)
         self.filling = False
-        self.arrange_options()
 
     def choose_model(self, index):
         if getattr(self, "filling", False) or index < 0:
@@ -1493,33 +1540,6 @@ class ChatView(QtWidgets.QWidget):
         save = getattr(self.client, "save_setting", None)
         if save:
             save("chat", {"effort_" + self.client_id: self.effort_picker.itemData(index) or ""})
-
-    def arrange_options(self):
-        """Keep model and effort beside the agent when they fit, otherwise on their own row."""
-        shown = [combo for combo in (self.model_picker, self.effort_picker) if not combo.isHidden()]
-        side = self.toolbar.spacing()
-        need = self.picker.sizeHint().width() + self.new_button.sizeHint().width() + sum(combo.sizeHint().width() + side for combo in shown) + 3 * side + 4
-        wrap = bool(shown) and self.width() > 0 and need > self.width()
-        if wrap == self.options_wrapped and self.model_picker.parent() is not None and getattr(self, "options_placed", False):
-            return
-        self.options_placed = True
-        self.options_wrapped = wrap
-        for combo in (self.model_picker, self.effort_picker):
-            self.toolbar.removeWidget(combo)
-            self.options_row.removeWidget(combo)
-        if wrap:
-            # On their own row the two pickers share the width, so neither text is clipped.
-            for combo in (self.model_picker, self.effort_picker):
-                combo.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
-            self.options_row.insertWidget(0, self.model_picker, 3)
-            self.options_row.insertWidget(1, self.effort_picker, 2)
-        else:
-            for combo in (self.model_picker, self.effort_picker):
-                combo.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
-            self.toolbar.insertWidget(1, self.model_picker)
-            self.toolbar.insertWidget(2, self.effort_picker)
-        margins = self.toolbar.contentsMargins()
-        self.options_row.setContentsMargins(margins.left(), 0, margins.right(), margins.bottom() if wrap else 0)
 
     def choose_client(self, index):
         identifier = self.picker.itemData(index)
@@ -1851,9 +1871,15 @@ class ChatView(QtWidgets.QWidget):
             button.setFixedHeight(small)
             button.setIconSize(QtCore.QSize(small - 10, small - 10))
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        for button in (self.attach_button, self.mic_button):
-            button.setFixedSize(button_size, button_size)
-            button.setIconSize(QtCore.QSize(glyph, glyph))
+        self.attach_button.setFixedSize(button_size, button_size)
+        self.attach_button.setIconSize(QtCore.QSize(glyph, glyph))
+        # The row under the message box is miniature: small pickers and a small microphone of one height.
+        mini = 16 if tiny else 30 if extra_large else 24 if large else 20
+        for combo in (self.model_picker, self.effort_picker):
+            combo.set_size(mini, 7 if tiny else 13 if extra_large else 11 if large else 9)
+        self.mic_button.setFixedSize(mini, mini)
+        self.mic_button.setIconSize(QtCore.QSize(mini - 4, mini - 4))
+        themes.set_style(self.mic_button, "QToolButton { background:transparent; border:none; border-radius:%dpx; padding:0px; min-height:0; } QToolButton:hover { background:@recessed_background; }" % max(4, mini // 4))
         for button in (self.new_button, self.send_button):
             button.setProperty("ultraCompact", tiny)
             button.setProperty("largeControls", large)
@@ -1864,7 +1890,7 @@ class ChatView(QtWidgets.QWidget):
             button.setMaximumHeight(24 if tiny else 16777215)
             button.setIconSize(QtCore.QSize(glyph, glyph))
             button.setToolButtonStyle(Qt.ToolButtonIconOnly if tiny else Qt.ToolButtonTextBesideIcon)
-        for control in (self.picker, self.model_picker, self.effort_picker, self.scroll.verticalScrollBar()):
+        for control in (self.picker, self.scroll.verticalScrollBar()):
             control.setProperty("largeControls", large)
             control.setProperty("extraLargeControls", extra_large)
             control.setProperty("scrollDensity", "tiny" if tiny else "normal")
@@ -1874,7 +1900,7 @@ class ChatView(QtWidgets.QWidget):
             self.picker_style = self.picker._theme_style
         # Text keeps clear of the left border at every size, like the other fields.
         left = 6 if tiny else 14 if extra_large else 12 if large else 9
-        for combo in (self.picker, self.model_picker, self.effort_picker):
+        for combo in (self.picker,):
             themes.set_style(combo, self.picker_style + (" QComboBox { font-size:8pt; padding-top:0px; padding-bottom:0px; padding-left:%dpx; }" % left if tiny else " QComboBox { padding-left:%dpx; }" % left))
             # The pickers and New Chat always share one height.
             combo.setFixedHeight(button_size)
@@ -1890,9 +1916,6 @@ class ChatView(QtWidgets.QWidget):
         inner = 1 if tiny else 4 if extra_large else 3 if large else 2
         self.toolbar.setContentsMargins(side, gap, side, gap)
         self.toolbar.setSpacing(side)
-        self.options_row.setSpacing(side)
-        self.options_placed = False
-        self.arrange_options()
         self.list.setContentsMargins(side, gap, side, gap)
         self.list.setSpacing(gap * 2)
         self.holder.setContentsMargins(side, gap, side, side)
@@ -1946,7 +1969,6 @@ class ChatView(QtWidgets.QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.arrange_suggestions()
-        self.arrange_options()
         width = self.scroll.viewport().width() - 28
         for widget in self.messages:
             if isinstance(widget, UserMessage):

@@ -31,7 +31,7 @@ def attached_images(prompt):
     return paths
 
 
-EFFORT_LABELS = {"": "Effort", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max", "ultra": "Ultra"}
+EFFORT_LABELS = {"": "Auto", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max", "ultra": "Ultra"}
 
 
 def codex_home():
@@ -183,7 +183,7 @@ class Adapter:
     @classmethod
     def models(cls):
         """(value, label) pairs for the model picker; an empty value keeps the agent's own default."""
-        return [("", "Model")]
+        return [("", "Auto")]
 
     @classmethod
     def default_model(cls):
@@ -218,7 +218,7 @@ class ClaudeCode(Adapter):
 
     @classmethod
     def models(cls):
-        return [("", "Model"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
+        return [("", "Auto"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
 
     @classmethod
     def efforts(cls, model):
@@ -291,19 +291,21 @@ class Codex(Adapter):
 
     @classmethod
     def models(cls):
-        return [(slug, label) for slug, label, _ in codex_models()] or [("", "Model")]
+        # Auto keeps Codex's own model, or the first one it lists when its configured model is app-only.
+        return [("", "Auto")] + [(slug, label) for slug, label, _ in codex_models()]
 
     @classmethod
     def default_model(cls):
-        listed = [slug for slug, _, _ in codex_models()]
-        return codex_model() or (configured_codex_model() if configured_codex_model() in listed else "") or (listed[0] if listed else "")
+        return ""
 
     @classmethod
     def efforts(cls, model):
-        for slug, _, levels in codex_models():
+        model = model or codex_model() or configured_codex_model()
+        levels = [""]
+        for slug, _, found in codex_models():
             if slug == model:
-                return levels
-        return []
+                return levels + found
+        return levels + ["low", "medium", "high"]
 
     @classmethod
     def default_effort(cls, model):
