@@ -191,10 +191,21 @@ def run():
             assert codes[0].highlighter.formats["keyword"].foreground().color().name() == themes.style("@accent")
         # Each reply says how long it took, its tokens and price; each step its own time; the chat total from the second reply.
         replies = [widget for widget in view.messages if isinstance(widget, chat.AssistantMessage) and widget.stats.isVisibleTo(view)]
-        assert replies and " s" in replies[0].stats.text() and "15.7k tokens" in replies[0].stats.text() and "$0.042" in replies[0].stats.text()
-        assert "subscription" in replies[0].stats.toolTip()
-        assert "\u2248$0.004" in chat.reply_stats(1, {"input": 1, "cached": 0, "output": 1, "cost": 0.004, "approximate": True})[0]
-        assert "chat $0.084" in chat.reply_stats(2, {"input": 1, "cached": 0, "output": 1, "cost": 0.042}, 0.084)[0]
+        text = replies[0].stats_text()
+        assert replies and " s" in text and "15.7k tokens" in text and "$0.042" in text and "\u00b7" not in text
+        badges = replies[0].badges
+        assert len(badges) == 3 and all(badge.height() == badges[0].height() for badge in badges)
+        assert "subscription" in " ".join(badges[2].tip_lines)
+        # Hovering a badge shows the chat's own tooltip card with a title and lines.
+        badges[1].enterEvent(QtGui.QEnterEvent(QtCore.QPointF(2, 2), QtCore.QPointF(2, 2), QtCore.QPointF(2, 2)))
+        tip = chat.hover_tip()
+        assert tip.isVisible() and tip.title.text() == "Tokens" and "Cached input" in tip.body.text()
+        badges[1].leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
+        assert not tip.isVisible()
+        assert "\u2248$0.004" in chat.reply_stats(1, {"input": 1, "cached": 0, "output": 1, "cost": 0.004, "approximate": True}, None, "gpt-6-luna")
+        assert "chat $0.084" in chat.reply_stats(2, {"input": 1, "cached": 0, "output": 1, "cost": 0.042}, 0.084)
+        saved_line = chat.reply_badges(5, {"input": 1000, "cached": 0, "output": 1000, "cost": None, "saved": 0.0014})
+        assert saved_line[-1][0].startswith("saved") and "local model" in saved_line[-1][1]
         steps = [part for part in replies[0].parts if isinstance(part, chat.ToolSteps)][0]
         assert all(clock.text().endswith(" s") for clock in steps.clocks.values())
         assert chat.format_seconds(72) == "1 min 12 s" and chat.format_tokens(1500) == "1.5k" and chat.format_cost(0.0004) == "<$0.001"
@@ -228,7 +239,7 @@ def run():
         assert len(restored.messages) == saved_count and restored.session == saved_session and not restored.empty.isVisible()
         assert any(isinstance(widget, chat.AssistantMessage) and "Table" in widget.plain_text() for widget in restored.messages)
         assert any(isinstance(part, chat.ToolSteps) and part.rows for widget in restored.messages if isinstance(widget, chat.AssistantMessage) for part in widget.parts)
-        assert any("tokens" in widget.stats.text() for widget in restored.messages if isinstance(widget, chat.AssistantMessage))
+        assert any("tokens" in widget.stats_text() for widget in restored.messages if isinstance(widget, chat.AssistantMessage))
         assert any(clock.text().endswith(" s") for widget in restored.messages if isinstance(widget, chat.AssistantMessage)
                    for part in widget.parts if isinstance(part, chat.ToolSteps) for clock in part.clocks.values())
         restored.dispose()

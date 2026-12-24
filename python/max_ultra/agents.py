@@ -52,6 +52,10 @@ def model_label(model_id):
 CODEX_PRICES = {"gpt-6-luna": (0.10, 0.01, 0.50), "gpt-5.6-luna": (0.20, 0.02, 1.20)}
 
 
+# What the same tokens would cost on a paid API, for replies from a local model that bills nothing.
+REFERENCE_MODEL = "gpt-5.6-luna"
+
+
 def estimated_cost(model, uncached, cached, output):
     price = CODEX_PRICES.get(model)
     if price is None:
@@ -411,6 +415,21 @@ class OpenCode(Adapter):
     def prepare(self, prompt, session, system):
         return prompt if session else system + "\n\n" + prompt
 
+    # OpenCode ends a normal reply by exiting; the run then reports done with these totals.
+    done_on_exit = True
+
+    def __init__(self):
+        super().__init__()
+        self.tokens = [0, 0, 0]
+        self.cost = 0.0
+
+    def final_usage(self):
+        summary = usage_summary(self.tokens[0], self.tokens[1], self.tokens[2], self.cost if self.cost > 0 else None)
+        if self.cost <= 0 and any(self.tokens):
+            # A local model: nothing to pay, so show what the same tokens would have cost on an API.
+            summary["saved"] = estimated_cost(REFERENCE_MODEL, *self.tokens)
+        return summary
+
     def parse(self, event):
         if event.get("sessionID") and not self.session:
             self.session = event["sessionID"]
@@ -430,6 +449,17 @@ class OpenCode(Adapter):
             if state.get("status") in ("completed", "error"):
                 failed = state.get("status") == "error"
                 events.append({"kind": "tool_done", "id": identifier, "ok": not failed, "detail": first_line(state.get("error")) if failed else ""})
+        elif kind == "step_finish":
+            # Each step reports its tokens and, for paid providers, its price; the reply total is sent on exit.
+            tokens = part.get("tokens") or {}
+            cache = tokens.get("cache") or {}
+            self.tokens[0] += number(tokens.get("input")) + number(cache.get("write"))
+            self.tokens[1] += number(cache.get("read"))
+            self.tokens[2] += number(tokens.get("output")) + number(tokens.get("reasoning"))
+            try:
+                self.cost += float(part.get("cost") or 0)
+            except (TypeError, ValueError):
+                pass
         elif kind == "error":
             error = event.get("error") or {}
             text = result_text(error.get("data") or error) or "OpenCode reported an error"
@@ -579,6 +609,8 @@ class AgentRun:
                 self._close_job()
                 if self.stopped:
                     events.append({"kind": "done", "ok": False, "stopped": True, "error": ""})
+                elif not self.done_seen and self.process.returncode == 0 and getattr(self.adapter, "done_on_exit", False):
+                    events.append({"kind": "done", "ok": True, "error": "", "usage": self.adapter.final_usage()})
                 elif not self.done_seen:
                     text = self.stderr.decode("utf-8", "replace").strip()
                     hint = self.adapter.failure_hint(text)

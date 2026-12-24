@@ -162,6 +162,18 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(labels["opus"], "Opus 6.0")
         self.assertEqual(labels[""], "Auto (Sonnet 5.6)")
 
+    def test_opencode_reports_usage_and_local_saving_on_exit(self):
+        adapter = OpenCode()
+        adapter.parse({"type": "step_finish", "sessionID": "o1", "part": {"tokens": {"input": 1000, "output": 300, "reasoning": 200, "cache": {"read": 4000, "write": 0}}, "cost": 0}})
+        usage = adapter.final_usage()
+        self.assertEqual((usage["input"], usage["cached"], usage["output"]), (1000, 4000, 500))
+        self.assertIsNone(usage["cost"])
+        self.assertGreater(usage["saved"], 0)
+        paid = OpenCode()
+        paid.parse({"type": "step_finish", "part": {"tokens": {"input": 10, "output": 5}, "cost": 0.25}})
+        self.assertEqual(paid.final_usage()["cost"], 0.25)
+        self.assertNotIn("saved", paid.final_usage())
+
     def test_codex_images_and_model(self):
         folder = Path(tempfile.mkdtemp())
         try:

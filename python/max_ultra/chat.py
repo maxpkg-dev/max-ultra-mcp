@@ -15,7 +15,7 @@ from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
 from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE, DONATE_STYLE
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
-from .agents import ADAPTERS, ATTACHMENT_HEADER, EFFORT_LABELS, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
+from .agents import ADAPTERS, ATTACHMENT_HEADER, CODEX_PRICES, EFFORT_LABELS, REFERENCE_MODEL, codex_model, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
 # (label, prompt, what changes in the scene or "" for read-only). A suggestion that changes the scene asks first.
@@ -609,24 +609,128 @@ def format_cost(cost):
     return "${:.3f}".format(cost) if cost < 10 else "${:.2f}".format(cost)
 
 
-def reply_stats(seconds, usage, chat_cost=None):
-    """The line under a reply: how long it took, the tokens it used and, when the agent says, what it cost."""
-    parts = [format_seconds(seconds)] if seconds is not None else []
-    tip = []
+def price_line(model):
+    price = CODEX_PRICES.get(model)
+    if price is None:
+        return ""
+    return "${} input, ${} cached input and ${} output per million tokens.".format(*[("%.2f" % value).rstrip("0").rstrip(".") for value in price])
+
+
+def reply_badges(seconds, usage, chat_cost=None, model=""):
+    """Badges under a reply: (text, tip title, tip lines). The time, the tokens, the price or the saving, the chat total."""
+    badges = []
+    if seconds is not None:
+        badges.append((format_seconds(seconds), "Reply time", ["{} from sending the message to the end of the reply.".format(format_seconds(seconds))]))
     if usage:
         total = usage["input"] + usage["cached"] + usage["output"]
         if total:
-            parts.append(format_tokens(total) + " tokens")
-            tip.append("Input {}, cached input {}, output {} tokens.".format(format_tokens(usage["input"]), format_tokens(usage["cached"]), format_tokens(usage["output"])))
+            badges.append((format_tokens(total) + " tokens", "Tokens", [
+                "Input: {}".format(format_tokens(usage["input"])), "Cached input: {}".format(format_tokens(usage["cached"])),
+                "Output: {}".format(format_tokens(usage["output"])),
+                "Cached input is text the agent already read, such as the conversation so far; it is much cheaper."]))
         if usage.get("cost") is not None and usage.get("approximate"):
-            parts.append("\u2248" + format_cost(usage["cost"]))
-            tip.append("Approximate price in US dollars from the model's API rates; the agent does not report one. A subscription plan is not billed per message.")
+            lines = ["About {} if these tokens were billed through the OpenAI API.".format(format_cost(usage["cost"]))]
+            if price_line(model):
+                lines.append(price_line(model))
+            lines.append("Codex reports no price; on a ChatGPT plan you are not charged per message.")
+            badges.append(("\u2248" + format_cost(usage["cost"]), "Approximate price", lines))
         elif usage.get("cost") is not None:
-            parts.append(format_cost(usage["cost"]))
-            tip.append("Price in US dollars at API rates, as the agent reports it. A subscription plan is not billed per message.")
+            badges.append((format_cost(usage["cost"]), "Price at API rates", [
+                "About {} if these tokens were billed through the Anthropic API, as Claude Code reports it.".format(format_cost(usage["cost"])),
+                "On a Claude subscription you are not charged per message."]))
+        elif usage.get("saved"):
+            badges.append(("saved \u2248" + format_cost(usage["saved"]), "Saved with a local model", [
+                "A local model bills nothing. The same tokens would cost about {} through the OpenAI API.".format(format_cost(usage["saved"])),
+                "Estimated at {} rates: {}".format(REFERENCE_MODEL, price_line(REFERENCE_MODEL))]))
     if chat_cost:
-        parts.append("chat " + format_cost(chat_cost))
-    return "  \u00b7  ".join(parts), " ".join(tip)
+        badges.append(("chat " + format_cost(chat_cost), "This chat", ["{} in total for the priced replies of this chat, at API rates.".format(format_cost(chat_cost))]))
+    return badges
+
+
+def reply_stats(seconds, usage, chat_cost=None, model=""):
+    """The badges as plain text, for tests and the history."""
+    return " ".join(text for text, _, _ in reply_badges(seconds, usage, chat_cost, model))
+
+
+class HoverTip(QtWidgets.QFrame):
+    """The chat's own tooltip: a rounded themed card with a bold title and short lines, shown while hovering."""
+    def __init__(self):
+        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 9, 12, 10)
+        layout.setSpacing(3)
+        self.title = QtWidgets.QLabel()
+        self.body = QtWidgets.QLabel()
+        self.body.setWordWrap(True)
+        for label in (self.title, self.body):
+            label.setTextFormat(Qt.PlainText)
+            layout.addWidget(label)
+
+    def show_for(self, anchor, title, lines, points):
+        set_font(self.title, "QLabel { color:@text; background:transparent; font-weight:600; }", points)
+        set_font(self.body, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+        self.title.setText(title)
+        self.body.setText("\n".join(lines))
+        self.body.setFixedWidth(max(180, int(points * 26)))
+        self.adjustSize()
+        point = anchor.mapToGlobal(QtCore.QPoint(0, -self.height() - 6))
+        screen = QtGui.QGuiApplication.screenAt(anchor.mapToGlobal(anchor.rect().center()))
+        if screen is not None:
+            area = screen.availableGeometry()
+            if point.y() < area.top():
+                point = anchor.mapToGlobal(QtCore.QPoint(0, anchor.height() + 6))
+            point.setX(max(area.left(), min(point.x(), area.right() - self.width())))
+        self.move(point)
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setPen(QtGui.QPen(QtGui.QColor(themes.style("@field_border")), 1))
+        painter.setBrush(QtGui.QColor(themes.style("@dropdown_background")))
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7)
+        painter.end()
+
+
+HOVER_TIP = []
+
+
+def hover_tip():
+    if not HOVER_TIP:
+        HOVER_TIP.append(HoverTip())
+    return HOVER_TIP[0]
+
+
+class StatBadge(QtWidgets.QLabel):
+    """A small black badge with white text; hovering shows what the number means."""
+    def __init__(self, text, title, lines, parent=None):
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.PlainText)
+        self.tip_title, self.tip_lines = title, lines
+        self.points = 11
+        self.setAttribute(Qt.WA_Hover, True)
+
+    def set_points(self, points):
+        self.points = points
+        height = max(14, round(points * 1.75))
+        set_font(self, "QLabel { color:#f4f4f4; background:rgba(0, 0, 0, 0.62); border-radius:%dpx; padding:0px %dpx; }" % (height // 2, max(5, height // 3)), points - 2)
+        self.setFixedHeight(height)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        hover_tip().show_for(self, self.tip_title, self.tip_lines, self.points)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        hover_tip().hide()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if HOVER_TIP and HOVER_TIP[0].isVisible():
+            HOVER_TIP[0].hide()
 
 
 class ToolSteps(QtWidgets.QFrame):
@@ -747,19 +851,35 @@ class AssistantMessage(QtWidgets.QWidget):
         status.addWidget(self.status_label, 1)
         self.layout_.addWidget(self.status)
         self.status.hide()
-        self.stats = QtWidgets.QLabel()
-        self.stats.setTextFormat(Qt.PlainText)
-        self.stats.setWordWrap(True)
+        self.stats = QtWidgets.QWidget(self)
+        self.stats.setStyleSheet("background:transparent")
+        self.stats_layout = FlowLayout(self.stats, 4)
+        self.badges = []
+        self.stats_data = None
         self.layout_.addWidget(self.stats)
         self.stats.hide()
         self.started = time.monotonic()
         self.usage = None
         self.cost = None
 
-    def set_stats(self, text, tip=""):
-        self.stats.setText(text)
-        self.stats.setToolTip(tip)
-        self.stats.setVisible(bool(text))
+    def set_stats(self, data):
+        """data: seconds, usage, chat_cost and model of the reply, also kept in the history."""
+        self.stats_data = data
+        for badge in self.badges:
+            self.stats_layout.removeWidget(badge)
+            badge.hide()
+            badge.deleteLater()
+        self.badges = []
+        if data:
+            for text, title, lines in reply_badges(data.get("seconds"), data.get("usage"), data.get("chat_cost"), data.get("model", "")):
+                badge = StatBadge(text, title, lines, self.stats)
+                badge.set_points(self.points)
+                self.stats_layout.addWidget(badge)
+                self.badges.append(badge)
+        self.stats.setVisible(bool(self.badges))
+
+    def stats_text(self):
+        return " ".join(badge.text() for badge in self.badges)
 
     def insert(self, widget):
         self.layout_.insertWidget(self.layout_.indexOf(self.status), widget)
@@ -820,7 +940,8 @@ class AssistantMessage(QtWidgets.QWidget):
         self.points = points
         set_font(self.caption, "QLabel { color:@muted_text; background:transparent; }", points - 2)
         set_font(self.status_label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
-        set_font(self.stats, "QLabel { color:@muted_text; background:transparent; }", points - 2)
+        for badge in self.badges:
+            badge.set_points(points)
         for part in self.parts:
             if isinstance(part, TextPart) and (force or part in self.dirty):
                 part.render(points, force)
@@ -1681,7 +1802,7 @@ class ChatView(QtWidgets.QWidget):
                         parts.append({"steps": [[title.text(), note.text(), status.state, part.seconds.get(identifier)]
                                                 for identifier, (status, title, note, _) in part.rows.items()]})
                 entries.append({"role": "assistant", "label": widget.caption.text(), "parts": parts,
-                                "stats": widget.stats.text(), "stats_tip": widget.stats.toolTip(), "cost": widget.cost})
+                                "stats_data": widget.stats_data, "cost": widget.cost})
             elif isinstance(widget, QtWidgets.QLabel):
                 entries.append({"role": "divider", "text": widget.text()})
         return entries[-self.HISTORY_LIMIT:]
@@ -1731,7 +1852,8 @@ class ChatView(QtWidgets.QWidget):
                                 message.finish_tool(identifier, step[2] != "failed", "")
                 message.finish(True)
                 message.cost = entry.get("cost") if isinstance(entry.get("cost"), (int, float)) else None
-                message.set_stats(str(entry.get("stats") or ""), str(entry.get("stats_tip") or ""))
+                data = entry.get("stats_data")
+                message.set_stats(data if isinstance(data, dict) and isinstance(data.get("usage", {}), (dict, type(None))) else None)
             elif role == "divider":
                 self.add_divider(str(entry.get("text", "")))
         self.rerender()
@@ -1934,7 +2056,10 @@ class ChatView(QtWidgets.QWidget):
                 spent = sum(widget.cost or 0 for widget in self.messages if isinstance(widget, AssistantMessage))
                 replies = sum(1 for widget in self.messages if isinstance(widget, AssistantMessage) and widget.cost)
                 elapsed = time.monotonic() - message.started
-                message.set_stats(*reply_stats(elapsed, usage, spent if replies > 1 else None))
+                model = getattr(run.adapter, "model", "") or ""
+                if not model and self.client_id == "openai":
+                    model = codex_model()
+                message.set_stats({"seconds": elapsed, "usage": usage, "chat_cost": spent if replies > 1 else None, "model": model})
                 if event["ok"] and not event.get("stopped"):
                     self.maybe_ask_support(message, elapsed)
                 if event.get("stopped"):
