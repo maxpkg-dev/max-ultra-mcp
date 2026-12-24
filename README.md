@@ -102,6 +102,8 @@ The agent starts by finding your open 3ds Max. With several open, it selects one
 
 Set the profile with `MAX_ULTRA_MCP_TOOL_PROFILE`. The default is `archviz`.
 
+By default the AI client sees a compact list of about 20 everyday tools (about 3,500 tokens instead of about 19,000 for `archviz`), plus `max_tools_find` and `max_tool_call`, which find and run every other tool of the profile. Set `MAX_ULTRA_MCP_TOOL_LIST=full` to list every tool of the profile directly.
+
 ## The panel
 
 ### Main panel

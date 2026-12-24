@@ -104,7 +104,8 @@ async function run() {
 
     const responses = hostLines.map((line) => JSON.parse(line));
     assert.equal(responses[0].result.serverInfo.version, PACKAGE_VERSION);
-    assert.ok(responses[1].result.tools.length >= 56);
+    assert.ok(responses[1].result.tools.some((entry) => entry.name === "max_tools_find"));
+    assert.ok(responses[1].result.tools.some((entry) => entry.name === "max_tool_call"));
     assert.equal(responses[2].result.structuredContent.ok, true, JSON.stringify(responses[2].result.structuredContent));
     assert.equal(responses[2].result.structuredContent.data.count, 1);
     assert.equal(daemonOutput, "", "Daemon must not emit non-MCP content to stdout");

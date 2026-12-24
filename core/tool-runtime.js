@@ -23,6 +23,8 @@ const { invokeToolApiTool } = require("./tool-apis");
 
 const NOT_HANDLED = Symbol("NOT_HANDLED");
 
+const UNNAMED_MAXSCRIPT_ACTIVITY = "Unnamed operation via MaxScript";
+
 function sanitizeActivityDescription(value) {
   const normalized = String(value || "")
     .replace(/[\u0000-\u001f\u007f]+/g, " ")
@@ -38,9 +40,10 @@ function maxScriptActivityLabel(args = {}) {
   const supplied = String(args.activity || "").trim();
   const explicit = sanitizeActivityDescription(supplied);
   const genericActivity = /^(?:(?:run|execute|perform)\s+)?(?:custom\s+)?(?:maxscript|script|scene operation|operation|process scene)(?:\s+via\s+maxscript)?$/i;
-  if (!explicit || explicit !== supplied || genericActivity.test(explicit)) {
-    throw new Error("activity must be a specific privacy-safe operation name, such as Create wall openings, Assign materials, or Delete helper objects");
-  }
+  // Never reject the call over its label: a rejected call costs the agent a whole extra round trip.
+  // Paths, URLs, and markup are already stripped, so the cleaned text is safe to log.
+  // A missing or generic name still gets a log entry, under a fixed fallback label.
+  if (explicit.length < 3 || genericActivity.test(explicit)) return UNNAMED_MAXSCRIPT_ACTIVITY;
   return /maxscript/i.test(explicit) ? explicit : explicit + " via MaxScript";
 }
 
@@ -672,7 +675,7 @@ inspectionText
   if (toolName === "max_run_script" || toolName === "max_execute") {
     const timeoutMs = Math.min(MAX_EXECUTION_TIMEOUT_MS, Math.max(1000, Number(args.timeout_ms ?? 60000)));
     const result = await executeMutation(bridge, instance, args.script, timeoutMs);
-    if (toolName === "max_execute") return { instance: publicInstance, ...result };
+    // The result already names the instance; the full instance block cost tokens on every script call.
     return result;
   }
   if (toolName === "max_run_script_file") {

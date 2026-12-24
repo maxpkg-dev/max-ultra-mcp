@@ -229,11 +229,14 @@ function sourceSection(source, startMarker, endMarker, label) {
 }
 
 async function runSmokeTest() {
-  assert.throws(() => activityLabelForTool("max_run_script", { script: 'box name:"ActivityBox"' }), /activity must be a specific/);
-  assert.throws(() => activityLabelForTool("max_run_script", { script: "delete selection", activity: "Custom scene operation" }), /activity must be a specific/);
+  // A missing or generic name never rejects the call; it is logged under the fallback label.
+  assert.equal(activityLabelForTool("max_run_script", { script: 'box name:"ActivityBox"' }), "Unnamed operation via MaxScript");
+  assert.equal(activityLabelForTool("max_run_script", { script: "delete selection", activity: "Custom scene operation" }), "Unnamed operation via MaxScript");
+  assert.equal(activityLabelForTool("max_execute", { script: "1 + 1", activity: "Run MaxScript" }), "Unnamed operation via MaxScript");
 
   assert.equal(activityLabelForTool("max_execute", { script: "1 + 1", activity: "Inspect scene state" }), "Inspect scene state via MaxScript");
-  assert.throws(() => activityLabelForTool("max_execute", { script: 'box name:"PrivateBox"', activity: "Create box <PROJECT_ROOT>\\private.ms" }), /activity must be a specific/);
+  // Paths and markup are stripped before logging, so the cleaned name is kept and no path reaches the log.
+  assert.equal(activityLabelForTool("max_execute", { script: 'box name:"PrivateBox"', activity: "Create box <PROJECT_ROOT>\\private.ms" }), "Create box via MaxScript");
   assert.equal(activityLabelForTool("max_run_script_file", { filePath: "<PROJECT_ROOT>\\tool.ms", activity: "Open tool rollout" }), "Open tool rollout via MaxScript");
   let shutdownRequests = 0;
   const bridge = new MaxBridge({ port: 0, requestTimeoutMs: 1000, shutdownHandler: () => { shutdownRequests += 1; } });
@@ -400,7 +403,8 @@ async function runSmokeTest() {
     }
 
     const renderButtonResponse = await pressRenderButtonExample({ client: controlClient, output: quietOutput });
-    assert.equal(renderButtonResponse.instance.instanceId, "test-max-2027");
+    assert.equal(renderButtonResponse.instanceId, "test-max-2027");
+    assert.equal(renderButtonResponse.instance, undefined);
     assert.equal(max2027.executeRequests.at(-1), QUICK_RENDER_MAXSCRIPT);
     assert.equal(QUICK_RENDER_MAXSCRIPT, "max quick render");
     assert.equal(max2027.activityLabels.at(-1), "Start production render via MaxScript");
@@ -413,7 +417,7 @@ async function runSmokeTest() {
     assert.doesNotMatch(exampleScript, /save(MaxFile|Nodes|AsVersion)/i);
 
     const titleResponse = await createSplineTextExample({ client: controlClient, output: quietOutput });
-    assert.equal(titleResponse.instance.instanceId, "test-max-2027");
+    assert.equal(titleResponse.instanceId, "test-max-2027");
     assert.equal(max2027.activityLabels.at(-1), "Create spline title via MaxScript");
     const titleScript = max2027.executeRequests.at(-1);
     assert.ok(titleScript.includes(MCP_TITLE_OBJECT_NAME));
