@@ -188,6 +188,20 @@ def run():
             view.apply_theme()
             application.processEvents()
             assert codes[0].highlighter.formats["keyword"].foreground().color().name() == themes.style("@accent")
+        # The conversation survives a restart: a new chat view shows it and resumes the same agent session.
+        saved_session = view.session
+        saved_count = len(view.messages)
+        assert saved_count and (folder / "chat" / "history.json").is_file()
+        restored = chat.ChatView(client, None)
+        assert len(restored.messages) == saved_count and restored.session == saved_session and not restored.empty.isVisible()
+        assert any(isinstance(widget, chat.AssistantMessage) and "Table" in widget.plain_text() for widget in restored.messages)
+        assert any(isinstance(part, chat.ToolSteps) and part.rows for widget in restored.messages if isinstance(widget, chat.AssistantMessage) for part in widget.parts)
+        restored.dispose()
+        restored.deleteLater()
+        # Suggestion chips are pills: the radius is half their height.
+        assert all("border-radius:%dpx" % (chip.height() // 2) in chip.styleSheet() for chip in view.suggestions)
+        # The agent picker and New Chat share one height.
+        assert view.picker.height() == view.new_button.height()
         # Narrow panels keep the scene pills, mode switch and message box usable.
         panel.resize(300, 520)
         application.processEvents()

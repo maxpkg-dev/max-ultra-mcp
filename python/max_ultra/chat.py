@@ -4,6 +4,7 @@
 # Developed by Lukianenko Vasyl
 
 import html
+import json
 import os
 from pathlib import Path
 import re
@@ -798,23 +799,25 @@ class ModeSwitch(QtWidgets.QFrame):
         if notify and changed:
             self.changed.emit(mode)
 
-    def set_size(self, height, points, tiny):
-        """Same height as the panel's action buttons and type that follows the panel's size tier."""
-        themes.set_style(self, MODE_STYLE % {"radius": 4 if tiny else 7, "inner": 3 if tiny else 5, "padding": 5 if tiny else 14, "size": points})
+    def set_size(self, height, points, tiny, large=False, extra_large=False):
+        """Same height as the panel's action buttons; type, radii and padding follow the panel's size tier."""
+        radius, margin, padding = (4, 2, 5) if tiny else (12, 3, 22) if extra_large else (10, 3, 18) if large else (7, 2, 14)
+        border = 1
+        # The halves' corners run parallel to the frame's: inner radius = outer radius - margin - border.
+        inner = max(2, radius - margin - border)
+        self.layout().setContentsMargins(margin, margin, margin, margin)
+        self.layout().setSpacing(margin)
+        themes.set_style(self, MODE_STYLE % {"radius": radius, "inner": inner, "padding": padding, "size": points})
         self.setFixedHeight(height)
-        # Both halves get the width of the wider label.
         for chip in self.chips.values():
             chip.setMinimumWidth(0)
+            chip.setMaximumWidth(16777215)
             chip.ensurePolished()
+        # Both halves get the width of the wider label and fit inside the border on every side.
         width = max(chip.sizeHint().width() for chip in self.chips.values())
         for chip in self.chips.values():
-            chip.setFixedWidth(width)
-        # The halves fit inside the 1 px border and the inner margins on every side, so they never spill over the frame.
-        margins = self.layout().contentsMargins()
-        border = 1
-        for chip in self.chips.values():
-            chip.setFixedHeight(height - margins.top() - margins.bottom() - 2 * border)
-        self.setFixedWidth(2 * width + self.layout().spacing() + margins.left() + margins.right() + 2 * border)
+            chip.setFixedSize(width, height - 2 * (margin + border))
+        self.setFixedWidth(2 * width + margin * 3 + 2 * border)
 
 
 class ChatView(QtWidgets.QWidget):
@@ -843,7 +846,8 @@ class ChatView(QtWidgets.QWidget):
         field.setContentsMargins(1, 1, 1, 1)
         field.setSpacing(0)
         toolbar = QtWidgets.QHBoxLayout()
-        toolbar.setContentsMargins(10, 7, 8, 7)
+        self.toolbar = toolbar
+        toolbar.setContentsMargins(8, 6, 8, 6)
         toolbar.setSpacing(8)
         self.picker = ThemedComboBox(self.root)
         self.picker.setAccessibleName("AI agent for chat")
@@ -883,7 +887,8 @@ class ChatView(QtWidgets.QWidget):
         self.composer.setObjectName("chatComposer")
         themes.set_style(self.composer, COMPOSER_STYLE)
         composer = QtWidgets.QHBoxLayout(self.composer)
-        composer.setContentsMargins(10, 6, 6, 6)
+        self.composer_layout = composer
+        composer.setContentsMargins(8, 4, 4, 4)
         composer.setSpacing(8)
         self.input = ChatInput()
         self.input.submitted.connect(self.send)
@@ -893,7 +898,8 @@ class ChatView(QtWidgets.QWidget):
         self.send_button.setFocusPolicy(Qt.StrongFocus)
         composer.addWidget(self.send_button, 0, Qt.AlignBottom)
         holder = QtWidgets.QVBoxLayout()
-        holder.setContentsMargins(10, 4, 10, 10)
+        self.holder = holder
+        holder.setContentsMargins(8, 6, 8, 8)
         holder.addWidget(self.composer)
         field.addLayout(holder)
         self.following = True
@@ -903,6 +909,7 @@ class ChatView(QtWidgets.QWidget):
         self.timer.setInterval(50)
         self.timer.timeout.connect(self.tick)
         self.set_running(False)
+        self.restore_history()
         self.rerender()
 
     def composer_focus(self, focused):
@@ -1043,6 +1050,7 @@ class ChatView(QtWidgets.QWidget):
             self.session = ""
             self.add_divider("New conversation with " + adapter_for(identifier).label)
         self.update_empty_text()
+        self.save_history()
 
     def track_follow(self, value):
         bar = self.scroll.verticalScrollBar()
@@ -1051,6 +1059,72 @@ class ChatView(QtWidgets.QWidget):
     def keep_following(self, minimum, maximum):
         if self.following:
             self.scroll.verticalScrollBar().setValue(maximum)
+
+    HISTORY_LIMIT = 200
+
+    def history_path(self):
+        return Path(getattr(self.client, "state_directory", self.root)) / "chat" / "history.json"
+
+    def history_entries(self):
+        entries = []
+        for widget in self.messages:
+            if isinstance(widget, UserMessage):
+                entries.append({"role": "user", "text": widget.label.text()})
+            elif isinstance(widget, AssistantMessage):
+                parts = []
+                for part in widget.parts:
+                    if isinstance(part, TextPart) and part.text.strip():
+                        parts.append({"text": part.text})
+                    elif isinstance(part, ToolSteps):
+                        parts.append({"steps": [[title.text(), note.text(), status.state] for status, title, note, _ in part.rows.values()]})
+                entries.append({"role": "assistant", "label": widget.caption.text(), "parts": parts})
+            elif isinstance(widget, QtWidgets.QLabel):
+                entries.append({"role": "divider", "text": widget.text()})
+        return entries[-self.HISTORY_LIMIT:]
+
+    def save_history(self):
+        """Keep the conversation on disk so a restarted panel shows it and the agent resumes the same session."""
+        try:
+            path = self.history_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = {"version": 1, "client": self.client_id, "session": self.session, "messages": self.history_entries()}
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            os.replace(str(temporary), str(path))
+        except (OSError, ValueError) as error:
+            self.log("warning", "Chat history was not saved: {}".format(error))
+
+    def restore_history(self):
+        try:
+            data = json.loads(self.history_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or data.get("client") != self.client_id or not isinstance(data.get("messages"), list):
+            return
+        self.session = str(data.get("session") or "")
+        for entry in data["messages"][-self.HISTORY_LIMIT:]:
+            if not isinstance(entry, dict):
+                continue
+            role = entry.get("role")
+            if role == "user":
+                user = UserMessage(str(entry.get("text", "")))
+                self.append(user)
+            elif role == "assistant":
+                message = AssistantMessage(self.root, str(entry.get("label") or adapter_for(self.client_id).label), on_link=self.open_link)
+                self.append(message)
+                for number, part in enumerate(entry.get("parts") or []):
+                    if isinstance(part, dict) and "text" in part:
+                        message.add_text(str(part["text"]))
+                    elif isinstance(part, dict) and isinstance(part.get("steps"), list):
+                        for index, step in enumerate(part["steps"]):
+                            if isinstance(step, list) and len(step) == 3:
+                                identifier = "restored-{}-{}".format(number, index)
+                                message.add_tool(identifier, str(step[0]), str(step[1]))
+                                message.finish_tool(identifier, step[2] != "failed", "")
+                message.finish(True)
+            elif role == "divider":
+                self.add_divider(str(entry.get("text", "")))
+        self.rerender()
 
     def append(self, widget):
         self.empty.hide()
@@ -1130,6 +1204,7 @@ class ChatView(QtWidgets.QWidget):
         self.messages = []
         self.empty.show()
         self.set_running(False)
+        self.save_history()
         self.input.setFocus()
 
     def set_running(self, running):
@@ -1175,6 +1250,7 @@ class ChatView(QtWidgets.QWidget):
                 self.session = run.adapter.session or self.session
                 self.current = message = None
                 self.set_running(False)
+                self.save_history()
         if self.current is not None:
             self.current.render(self.points)
             for spinner in self.current.findChildren(Spinner):
@@ -1212,14 +1288,26 @@ class ChatView(QtWidgets.QWidget):
             control.style().polish(control)
         if not hasattr(self, "picker_style"):
             self.picker_style = self.picker._theme_style
-        themes.set_style(self.picker, self.picker_style + (" QComboBox { font-size:8pt; padding-top:0px; padding-bottom:0px; }" if tiny else ""))
-        self.picker.setMaximumHeight(24 if tiny else 16777215)
+        # Text keeps clear of the left border at every size, like the other fields.
+        left = 6 if tiny else 14 if extra_large else 12 if large else 9
+        themes.set_style(self.picker, self.picker_style + (" QComboBox { font-size:8pt; padding-top:0px; padding-bottom:0px; padding-left:%dpx; }" % left if tiny else " QComboBox { padding-left:%dpx; }" % left))
+        # The agent picker and New Chat always share one height.
+        self.picker.setFixedHeight(button_size)
+        self.new_button.setFixedHeight(button_size)
         self.confirm_yes.setText("Yes" if tiny else "Yes, Change the Scene")
         self.confirm_yes.setToolTip("Yes, change the scene")
         # A wrapped placeholder would read as two broken lines in a tiny panel.
         self.input.setPlaceholderText("Ask the agent" if tiny else "Ask the agent to work in this scene")
-        margin = 6 if tiny else 18 if extra_large else 14
-        self.list.setContentsMargins(margin, margin - 2, margin, margin - 2)
+        # Inside the chat field the gaps match the panel's own outer margins for the same size tier.
+        side, gap = (4, 3) if tiny else (16, 12) if extra_large else (12, 9) if large else (8, 6)
+        inner = 3 if tiny else 8 if extra_large else 6 if large else 4
+        self.toolbar.setContentsMargins(side, gap, side, gap)
+        self.toolbar.setSpacing(side)
+        self.list.setContentsMargins(side, gap, side, gap)
+        self.list.setSpacing(gap * 2)
+        self.holder.setContentsMargins(side, gap, side, side)
+        self.composer_layout.setContentsMargins(side, inner, inner, inner)
+        self.composer_layout.setSpacing(side)
 
     def set_points(self, points):
         if points == self.points:
@@ -1232,6 +1320,10 @@ class ChatView(QtWidgets.QWidget):
         set_font(self.empty_label, "QLabel { color:@muted_text; background:transparent; }", self.points)
         for chip in self.suggestions:
             set_font(chip, CHIP_STYLE.replace("%PADDING%", "12px"), self.points)
+            # Fully rounded like the scene pills: the radius is half the height.
+            height = chip.sizeHint().height()
+            chip.setFixedHeight(height)
+            set_font(chip, CHIP_STYLE.replace("%PADDING%", "12px").replace("border-radius:11px", "border-radius:%dpx" % (height // 2)), self.points)
         set_font(self.confirm_title, "QLabel { background:transparent; color:@text; font-weight:600; }", self.points)
         set_font(self.confirm_text, "QLabel { background:transparent; color:@text; }", self.points)
         width = self.scroll.viewport().width() - 28
@@ -1269,3 +1361,5 @@ class ChatView(QtWidgets.QWidget):
     def dispose(self):
         self.timer.stop()
         self.stop()
+        if self.messages:
+            self.save_history()

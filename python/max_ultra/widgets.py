@@ -1384,11 +1384,15 @@ class Panel(Window):
         for label in (self.scene_label, self.support, self.storage_error):
             themes.set_style(label, 'font-size:{}pt;'.format(8 if tiny else 18 if extra_large else 14 if large else 11) + ('color:@storage_error;' if label is self.storage_error else ''))
         self.support.update_text()
-        self.mode_switch.set_size(button_size, 8 if tiny else 18 if extra_large else 14 if large else 11, tiny)
-        # A small square the height of the scene pills.
+        self.mode_switch.set_size(button_size, 8 if tiny else 18 if extra_large else 14 if large else 11, tiny, large, extra_large)
+        # A pill the height of the scene pills, with its label while there is room for it.
         pill = self.scene_label.sizeHint().height()
-        themes.set_style(self.hide_button, "QToolButton { min-height:0; padding:0; border-radius:%dpx; }" % (pill // 2))
-        self.hide_button.setFixedSize(pill + 6, pill)
+        label_points = (8 if tiny else 18 if extra_large else 14 if large else 11) * 0.9
+        themes.set_style(self.hide_button, "QToolButton { min-height:0; padding:0px %dpx; border-radius:%dpx; font-size:%.1fpt; }" % (3 if tiny else pill // 3, pill // 2, max(7.0, label_points)))
+        self.hide_button.setToolButtonStyle(Qt.ToolButtonIconOnly if tiny else Qt.ToolButtonTextBesideIcon)
+        self.hide_button.setFixedHeight(pill)
+        self.hide_button.setMinimumWidth(pill + 6)
+        self.hide_button.setMaximumWidth(16777215)
         glyph = max(10, pill - 8)
         self.hide_button.setIconSize(QtCore.QSize(glyph, glyph))
         self.chat.set_controls(button_size, 14 if tiny else 34 if extra_large else 26 if large else 20, tiny, large, extra_large)
