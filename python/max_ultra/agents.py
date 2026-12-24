@@ -1,0 +1,396 @@
+# Headless AI agents for the in-panel chat: find the client, run one turn, read its JSON stream off the main thread.
+# Copyright (c) 2026 Lukianenko Vasyl
+# Project website: https://3dground.net
+# Developed by Lukianenko Vasyl
+
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import subprocess
+import threading
+
+SERVER = "max-ultra-mcp"
+# Everything the agent is told about where it runs. It is passed on the command line, so it must stay free of
+# characters a .cmd shim would interpret.
+SYSTEM_PROMPT = (
+    "You are answering inside the chat of the Max Ultra MCP panel in Autodesk 3ds Max {year}. "
+    "The user is looking at this 3ds Max window, process id {pid}. Work in it through the Max Ultra MCP tools. "
+    "Start with max_list_instances; if several instances are connected, select the one with process id {pid}. "
+    "Reply in the language of the user. Keep replies short and use Markdown: bold, lists, tables and fenced code blocks with a language. "
+    "Never print secrets or full local paths of the user."
+)
+# Claude Code loads deferred tool schemas through ToolSearch; that bookkeeping is not a step the user cares about.
+HIDDEN_TOOLS = {"ToolSearch"}
+UNSAFE_FOR_SHIM = re.compile(r'["%^&|<>!\r\n]')
+
+
+def short_tool_name(name):
+    """Show mcp__max-ultra-mcp__max_create_box and max-ultra-mcp_max_create_box as max_create_box."""
+    name = str(name or "tool")
+    for prefix in ("mcp__" + SERVER + "__", SERVER + "_", SERVER + "."):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def tool_detail(arguments):
+    """One short line about a call: the activity label our tools require, else a name or a path's last part."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return ""
+    if not isinstance(arguments, dict):
+        return ""
+    for key in ("activity", "description", "name", "label", "query", "id"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            value = " ".join(value.split())
+            return value if len(value) <= 80 else value[:77] + "..."
+    return ""
+
+
+def result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+    if isinstance(content, dict):
+        return str(content.get("text") or content.get("message") or "")
+    return ""
+
+
+def first_line(text, limit=160):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+class Adapter:
+    """Turns one client's JSON lines into chat events (plain dicts with a 'kind')."""
+    identifier = label = executable = ""
+    install_url = ""
+    prompt_on_stdin = True
+
+    def __init__(self):
+        self.session = ""
+
+    def command(self, executable, prompt, session, system):
+        raise NotImplementedError
+
+    def parse(self, event):
+        raise NotImplementedError
+
+    def failure_hint(self, text):
+        lowered = text.lower()
+        if any(word in lowered for word in ("login", "log in", "sign in", "not logged", "unauthorized", "authenticat", "api key")):
+            return "{} is not signed in. Open a terminal, run {} and sign in, then send the message again.".format(self.label, self.executable)
+        return ""
+
+
+class ClaudeCode(Adapter):
+    identifier, label, executable = "claudeCode", "Claude Code", "claude"
+    install_url = "https://claude.ai/download"
+
+    def __init__(self):
+        super().__init__()
+        self.streamed = set()
+        self.hidden = set()
+
+    def command(self, executable, prompt, session, system):
+        arguments = [executable, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                     "--allowedTools", "mcp__" + SERVER, "--append-system-prompt", system]
+        return arguments + (["--resume", session] if session else [])
+
+    def parse(self, event):
+        kind = event.get("type")
+        if event.get("session_id"):
+            self.session = event["session_id"]
+        if kind == "system" and event.get("subtype") == "init":
+            servers = {item.get("name"): item.get("status") for item in event.get("mcp_servers") or [] if isinstance(item, dict)}
+            events = [{"kind": "session", "id": self.session, "model": event.get("model", "")}]
+            if servers.get(SERVER) not in ("connected", None):
+                events.append({"kind": "notice", "text": "Max Ultra MCP is {} in Claude Code. Click Refresh in the panel or open AI Client Setup.".format(servers.get(SERVER))})
+            elif SERVER not in servers:
+                events.append({"kind": "notice", "text": "Claude Code has no Max Ultra MCP server. Connect it in AI Client Setup."})
+            return events
+        if kind == "stream_event":
+            inner = event.get("event") or {}
+            if inner.get("type") == "message_start":
+                self.message = (inner.get("message") or {}).get("id", "")
+                return [{"kind": "thinking"}]
+            if inner.get("type") == "content_block_delta":
+                delta = inner.get("delta") or {}
+                if delta.get("type") == "text_delta" and delta.get("text"):
+                    self.streamed.add(getattr(self, "message", ""))
+                    return [{"kind": "text", "text": delta["text"]}]
+            return []
+        if kind == "assistant":
+            message = event.get("message") or {}
+            events = []
+            for block in message.get("content") or []:
+                if block.get("type") == "text" and message.get("id") not in self.streamed and block.get("text"):
+                    events.append({"kind": "text", "text": block["text"]})
+                elif block.get("type") == "tool_use" and block.get("name") in HIDDEN_TOOLS:
+                    self.hidden.add(block.get("id"))
+                elif block.get("type") == "tool_use":
+                    events.append({"kind": "tool", "id": block.get("id", ""), "name": short_tool_name(block.get("name")), "detail": tool_detail(block.get("input"))})
+            return events
+        if kind == "user":
+            events = []
+            for block in (event.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("tool_use_id") not in self.hidden:
+                    failed = bool(block.get("is_error"))
+                    events.append({"kind": "tool_done", "id": block.get("tool_use_id", ""), "ok": not failed, "detail": first_line(result_text(block.get("content"))) if failed else ""})
+            return events
+        if kind == "result":
+            failed = bool(event.get("is_error")) or event.get("subtype") not in (None, "success")
+            text = str(event.get("result") or "") if failed else ""
+            if failed and not text:
+                text = "Claude Code stopped: " + str(event.get("subtype") or "error")
+            return [{"kind": "done", "ok": not failed, "error": self.failure_hint(text) or first_line(text, 400)}]
+        return []
+
+
+class Codex(Adapter):
+    identifier, label, executable = "openai", "Codex", "codex"
+    install_url = "https://chatgpt.com/download/"
+
+    def command(self, executable, prompt, session, system):
+        # Codex has no separate system prompt switch; the context goes in front of the first message only.
+        arguments = [executable, "exec", "--json", "--skip-git-repo-check"]
+        return arguments + (["resume", session, "-"] if session else ["-"])
+
+    def prepare(self, prompt, session, system):
+        return prompt if session else system + "\n\n" + prompt
+
+    def parse(self, event):
+        kind = event.get("type", "")
+        if kind == "thread.started":
+            self.session = event.get("thread_id", "")
+            return [{"kind": "session", "id": self.session, "model": ""}]
+        if kind == "turn.started":
+            return [{"kind": "thinking"}]
+        item = event.get("item") or {}
+        if kind in ("item.started", "item.completed") and item.get("type") == "mcp_tool_call":
+            name = short_tool_name(item.get("tool"))
+            if kind == "item.started":
+                return [{"kind": "tool", "id": item.get("id", ""), "name": name, "detail": tool_detail(item.get("arguments"))}]
+            failed = item.get("status") == "failed" or bool(item.get("error"))
+            return [{"kind": "tool", "id": item.get("id", ""), "name": name, "detail": tool_detail(item.get("arguments"))},
+                    {"kind": "tool_done", "id": item.get("id", ""), "ok": not failed, "detail": first_line(result_text(item.get("error"))) if failed else ""}]
+        if kind in ("item.started", "item.completed") and item.get("type") == "command_execution":
+            if kind == "item.started":
+                return [{"kind": "tool", "id": item.get("id", ""), "name": "shell", "detail": first_line(item.get("command"), 80)}]
+            return [{"kind": "tool_done", "id": item.get("id", ""), "ok": item.get("exit_code") in (0, None), "detail": ""}]
+        if kind == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
+            return [{"kind": "text", "text": item["text"] + "\n\n"}]
+        if kind == "turn.completed":
+            return [{"kind": "done", "ok": True, "error": ""}]
+        if kind in ("turn.failed", "error"):
+            text = result_text(event.get("error")) or str(event.get("message") or "Codex reported an error")
+            return [{"kind": "done", "ok": False, "error": self.failure_hint(text) or first_line(text, 400)}]
+        return []
+
+
+class OpenCode(Adapter):
+    identifier, label, executable = "opencode", "OpenCode", "opencode"
+    install_url = "https://opencode.ai/download"
+
+    def command(self, executable, prompt, session, system):
+        arguments = [executable, "run", "--format", "json"] + (["--session", session] if session else [])
+        return arguments
+
+    def prepare(self, prompt, session, system):
+        return prompt if session else system + "\n\n" + prompt
+
+    def parse(self, event):
+        if event.get("sessionID") and not self.session:
+            self.session = event["sessionID"]
+            events = [{"kind": "session", "id": self.session, "model": ""}]
+        else:
+            events = []
+        kind = event.get("type", "")
+        part = event.get("part") or {}
+        if kind == "step_start":
+            events.append({"kind": "thinking"})
+        elif kind == "text" and part.get("text"):
+            events.append({"kind": "text", "text": part["text"] + "\n\n"})
+        elif kind == "tool_use":
+            state = part.get("state") or {}
+            identifier = part.get("callID") or part.get("id", "")
+            events.append({"kind": "tool", "id": identifier, "name": short_tool_name(part.get("tool")), "detail": tool_detail(state.get("input"))})
+            if state.get("status") in ("completed", "error"):
+                failed = state.get("status") == "error"
+                events.append({"kind": "tool_done", "id": identifier, "ok": not failed, "detail": first_line(state.get("error")) if failed else ""})
+        elif kind == "error":
+            error = event.get("error") or {}
+            text = result_text(error.get("data") or error) or "OpenCode reported an error"
+            events.append({"kind": "done", "ok": False, "error": self.failure_hint(text) or first_line(text, 400)})
+        return events
+
+
+ADAPTERS = (ClaudeCode, Codex, OpenCode)
+
+
+def candidates(adapter):
+    """The same places AI Client Setup looks: PATH, the native installers, then npm shims."""
+    name = adapter.executable
+    found = shutil.which(name)
+    if found:
+        yield found
+    home, appdata, local = os.environ.get("USERPROFILE", ""), os.environ.get("APPDATA", ""), os.environ.get("LOCALAPPDATA", "")
+    if home:
+        yield os.path.join(home, ".local", "bin", name + ".exe")
+    if adapter is Codex and local:
+        yield os.path.join(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe")
+    if adapter is OpenCode and home:
+        yield os.path.join(home, ".opencode", "bin", "opencode.exe")
+    if appdata:
+        yield os.path.join(appdata, "npm", name + ".cmd")
+
+
+def find_executable(adapter):
+    for candidate in candidates(adapter):
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def available_clients():
+    return [(adapter.identifier, adapter.label, find_executable(adapter)) for adapter in ADAPTERS]
+
+
+def adapter_for(identifier):
+    for adapter in ADAPTERS:
+        if adapter.identifier == identifier:
+            return adapter
+    raise ValueError("Unknown chat client")
+
+
+class AgentRun:
+    """One agent turn as an owned background process. poll() is the only method that hands events to Qt."""
+    STDERR_LIMIT = 4096
+
+    def __init__(self, adapter, executable, prompt, session, system, cwd, launcher=None):
+        self.adapter = adapter
+        self.events = queue.Queue()
+        self.finished = False
+        self.stopped = False
+        self.done_seen = False
+        self.stderr = b""
+        if executable.lower().endswith((".cmd", ".bat")) and any(UNSAFE_FOR_SHIM.search(argument) for argument in adapter.command("x", "", session, system)[1:]):
+            raise ValueError("Unsafe argument for a command shim")
+        prepare = getattr(adapter, "prepare", None)
+        text = prepare(prompt, session, system) if prepare else prompt
+        command = adapter.command(executable, text, session, system)
+        environment = dict(os.environ)
+        # A nested Claude Code session refuses to start when it inherits the variable of a parent one.
+        environment.pop("CLAUDECODE", None)
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+        self.process = (launcher or start_piped)(command, str(cwd), environment)
+        self.stdin_thread = threading.Thread(target=self._write, args=(text.encode("utf-8"),), name="MaxUltraChatInput", daemon=True)
+        self.stdout_thread = threading.Thread(target=self._read, name="MaxUltraChatOutput", daemon=True)
+        self.stderr_thread = threading.Thread(target=self._read_errors, name="MaxUltraChatErrors", daemon=True)
+        for thread in (self.stdin_thread, self.stdout_thread, self.stderr_thread):
+            thread.start()
+
+    def _write(self, data):
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def _read(self):
+        try:
+            for raw in iter(self.process.stdout.readline, b""):
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    for item in self.adapter.parse(event):
+                        self.events.put(item)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.events.put({"kind": "_closed"})
+
+    def _read_errors(self):
+        try:
+            for raw in iter(lambda: self.process.stderr.read(1024), b""):
+                self.stderr = (self.stderr + raw)[-self.STDERR_LIMIT:]
+        except (OSError, ValueError):
+            pass
+
+    def poll(self, limit=200):
+        """Return the events read so far; called on the Qt main thread only."""
+        events = []
+        while len(events) < limit:
+            try:
+                event = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if event["kind"] == "done":
+                self.done_seen = True
+            if event["kind"] == "_closed":
+                self.process.wait()
+                self.stderr_thread.join(1)
+                for stream in (self.process.stdout, self.process.stderr):
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
+                self.finished = True
+                self._close_job()
+                if self.stopped:
+                    events.append({"kind": "done", "ok": False, "stopped": True, "error": ""})
+                elif not self.done_seen:
+                    text = self.stderr.decode("utf-8", "replace").strip()
+                    hint = self.adapter.failure_hint(text)
+                    message = hint or first_line(text, 400) or "{} exited with code {} before it answered.".format(self.adapter.label, self.process.returncode)
+                    events.append({"kind": "done", "ok": False, "error": message})
+                break
+            if not self.stopped:
+                events.append(event)
+        return events
+
+    def stop(self):
+        if self.finished:
+            return
+        self.stopped = True
+        self._close_job()
+        try:
+            self.process.kill()
+        except OSError:
+            pass
+
+    def _close_job(self):
+        job = getattr(self.process, "owned_job", None)
+        if job is not None:
+            # The job holds the agent and the MCP stdio server it started; never the shared daemon.
+            job.close()
+
+
+def start_piped(command, cwd, environment):
+    """Start hidden and suspended, assign to a kill-on-close job, then resume: no descendant escapes Stop."""
+    from .processes import ProcessJob
+    job = ProcessJob()
+    process = None
+    try:
+        process = subprocess.Popen(command, cwd=cwd, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   creationflags=subprocess.CREATE_NO_WINDOW | 0x4)
+        job.assign_and_resume(process)
+        process.owned_job = job
+        return process
+    except Exception:
+        if process:
+            process.kill()
+        job.close()
+        raise

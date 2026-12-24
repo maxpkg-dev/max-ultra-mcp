@@ -1,0 +1,223 @@
+# Chat page of the panel with a scripted agent: Markdown, code, tool steps, mode switch and the growing message box.
+# Copyright (c) 2026 Lukianenko Vasyl
+# Project website: https://3dground.net
+# Developed by Lukianenko Vasyl
+
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python"))
+from max_ultra.qt import QtWidgets, QtCore, QtGui
+from max_ultra import themes
+from max_ultra import chat
+from max_ultra.chat import split_markdown, tokenize, MarkdownSegment, CodeSegment, ToolSteps, UserMessage
+from max_ultra.journal import Journal
+from max_ultra.settings import Settings
+from max_ultra.widgets import Panel
+
+REPLY = "Done. **Table** created:\n\n| Object | Size |\n|---|---|\n| Top | 1.2 m |\n\n```maxscript\nfor o in selection do o.wirecolor = color 150 110 70 -- wood\n```\n\nSee [the site](https://3dground.net) and `max_render_start`."
+
+
+class ScriptedRun:
+    """Stands in for AgentRun: the same poll() contract, with no process."""
+    started = []
+
+    def __init__(self, adapter, executable, prompt, session, system, cwd, launcher=None):
+        ScriptedRun.started.append((prompt, session, system))
+        self.adapter = types.SimpleNamespace(session="synthetic-session")
+        self.finished = False
+        self.stopped = False
+        self.queue = [{"kind": "session", "id": "synthetic-session"}, {"kind": "thinking"},
+                      {"kind": "tool", "id": "1", "name": "max_create_box", "detail": "Table top"},
+                      {"kind": "tool_done", "id": "1", "ok": True, "detail": ""},
+                      {"kind": "tool", "id": "2", "name": "max_material_assign", "detail": "Oak"},
+                      {"kind": "tool_done", "id": "2", "ok": False, "detail": "Material not found"},
+                      {"kind": "text", "text": REPLY[:40]}, {"kind": "text", "text": REPLY[40:]},
+                      {"kind": "done", "ok": True, "error": ""}]
+
+    def poll(self):
+        if self.stopped:
+            self.finished = True
+            return [{"kind": "done", "ok": False, "stopped": True, "error": ""}]
+        events, self.queue = self.queue[:3], self.queue[3:]
+        self.finished = not self.queue
+        return events
+
+    def stop(self):
+        self.stopped = True
+
+
+def pump(application, view, count=20):
+    for _ in range(count):
+        view.tick()
+        application.processEvents()
+
+
+def run():
+    application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    # Fenced code is split from prose; an unclosed fence while streaming stays code.
+    assert [segment[0] for segment in split_markdown("a\n\n```py\nx = 1\n```\nb")] == ["markdown", "code", "markdown"]
+    assert split_markdown("text\n```python\nprint(1)")[-1] == ("code", "print(1)", "python")
+    assert split_markdown("~~~\nraw\n~~~")[0] == ("code", "raw", "")
+    roles = {line[start:start + length]: role for line in ["for o in selection do print \"x\" -- note"] for start, length, role in tokenize(line, "maxscript")}
+    assert roles["for"] == "keyword" and roles["selection"] == "constant" and roles["\"x\""] == "string" and roles["-- note"] == "comment"
+    roles = {"def x(): return 'a#b'  # c"[start:start + length]: role for start, length, role in tokenize("def x(): return 'a#b'  # c", "py")}
+    assert roles["def"] == "keyword" and roles["'a#b'"] == "string" and roles["# c"] == "comment" and roles["x"] == "function"
+    assert tokenize("anything", "unknown-language") == []
+
+    folder = Path(tempfile.mkdtemp())
+    journal = Journal(folder / "journal.sqlite3")
+    saved = {}
+    callback = lambda *args, **kwargs: None
+    settings = types.SimpleNamespace(get=lambda section, key, default="": default, boolean=lambda section, key, default=False: default)
+    client = types.SimpleNamespace(root=ROOT, version="Qt preview", journal=journal, status="ok", disposed=True, integration=None,
+        ai_status=lambda: ("Claude Code | MCP Ready", "ready"), refresh_agents=callback, donate=callback, show_onboarding=callback,
+        reconnect=callback, reconnect_and_refresh=callback, close=callback, show_skills=callback, show_settings=callback, show_about=callback,
+        hide_panel=callback, show_panel=callback, storage_failure=callback, settings=settings,
+        save_setting=lambda section, values: saved.setdefault(section, {}).update(values) or True,
+        client_state=lambda identifier: "configured", instance_id="max-2027-pid-4242-1", state_directory=folder, log=callback,
+        scene_context="PID 4242 | Scene untitled | Objects 0 | Selection 0", scene_path="")
+    opened = []
+    onboarding = types.SimpleNamespace(mode="cloud")
+    onboarding.toggle_mode = lambda: setattr(onboarding, "mode", "local" if onboarding.mode == "cloud" else "cloud")
+    client.dialogs = {"onboarding": onboarding}
+    client.show_onboarding = lambda: opened.append("local" if view.client_id == "opencode" else "cloud")
+    original_run, original_find = chat.AgentRun, chat.find_executable
+    chat.AgentRun = ScriptedRun
+    try:
+        panel = Panel(client, None)
+        panel.resize(760, 860)
+        panel.show()
+        application.processEvents()
+        assert panel.mode == "activity" and panel.log.isVisible() and not panel.chat.isVisible()
+        panel.mode_switch.chips["chat"].click()
+        application.processEvents()
+        assert panel.mode == "chat" and panel.chat.isVisible() and not panel.log.isVisible()
+        assert saved["panel"]["mode"] == "chat"
+        view = panel.chat
+        # The message box lives inside the chat field and grows with its lines, up to six.
+        assert view.field.isAncestorOf(view.input)
+        view.input.setPlainText("one")
+        application.processEvents()
+        single = view.input.height()
+        view.input.setPlainText("one\ntwo\nthree")
+        application.processEvents()
+        assert view.input.height() > single
+        view.input.setPlainText("\n".join(str(index) for index in range(20)))
+        application.processEvents()
+        assert view.input.height() <= single * 7
+        # A missing client is a clear error in the conversation, and no process starts.
+        chat.find_executable = lambda adapter: None
+        view.input.setPlainText("Hello")
+        view.send()
+        banners = [widget for widget in view.messages[-1].parts if isinstance(widget, chat.StatusBanner)]
+        assert banners and "was not found" in banners[0].text()
+        # AI Client Setup in a notice is a link that opens that window on the agent's page.
+        assert chat.SETUP_LINK in banners[0].label.text() and "claude.ai/download" in banners[0].label.text()
+        assert themes.style("@support_link") in banners[0].label.text()
+        banners[0].label.linkActivated.emit(chat.SETUP_LINK)
+        assert opened == ["cloud"]
+        view.client_id = "opencode"
+        view.open_setup()
+        assert opened == ["cloud", "local"] and onboarding.mode == "local"
+        view.client_id = "claudeCode"
+        assert chat.SETUP_LINK in view.empty_label.text()
+        assert view.run is None and not ScriptedRun.started
+        chat.find_executable = lambda adapter: "claude.exe"
+        # A read-only suggestion is sent at once; one that changes the scene asks first and Cancel sends nothing.
+        view.new_chat()
+        started = len(ScriptedRun.started)
+        changing = [item for item in chat.SUGGESTIONS if item[2]][0]
+        view.suggestions[chat.SUGGESTIONS.index(changing)].click()
+        assert view.confirm.isVisible() and "changes the open scene" in view.confirm_text.text() and len(ScriptedRun.started) == started
+        view.confirm_no.click()
+        assert not view.confirm.isVisible() and len(ScriptedRun.started) == started
+        view.suggestions[chat.SUGGESTIONS.index(changing)].click()
+        view.confirm_yes.click()
+        assert ScriptedRun.started[-1][0] == changing[1]
+        pump(application, view)
+        reading = [item for item in chat.SUGGESTIONS if not item[2]][0]
+        view.new_chat()
+        view.suggestions[chat.SUGGESTIONS.index(reading)].click()
+        assert ScriptedRun.started[-1][0] == reading[1] and "Do not change anything" in reading[1]
+        pump(application, view)
+        view.new_chat()
+        view.input.setPlainText("Create a table")
+        view.send()
+        assert view.send_button.text() == "Stop" and not view.picker.isEnabled()
+        prompt, session, system = ScriptedRun.started[-1]
+        assert prompt == "Create a table" and session == "" and "3ds Max 2027" in system
+        pump(application, view)
+        assert view.session == "synthetic-session" and view.send_button.text() == "Send" and view.run is None
+        message = view.messages[-1]
+        steps = [part for part in message.parts if isinstance(part, ToolSteps)][0]
+        assert [row[0].state for row in steps.rows.values()] == ["ok", "failed"]
+        assert steps.rows["2"][3].text() == "Material not found"
+        segments = message.findChildren(MarkdownSegment)
+        codes = message.findChildren(CodeSegment)
+        assert len(codes) == 1 and codes[0].language == "maxscript" and codes[0].source.startswith("for o in selection")
+        document = segments[0].document()
+        tables = [frame for frame in document.rootFrame().childFrames() if isinstance(frame, QtGui.QTextTable)]
+        assert tables and tables[0].format().border() == 1
+        assert tables[0].cellAt(0, 0).format().background().color().name() == themes.style("@recessed_background")
+        links = []
+        block = segments[-1].document().begin()
+        while block.isValid():
+            iterator = block.begin()
+            while not iterator.atEnd():
+                if iterator.fragment().charFormat().isAnchor():
+                    links.append(iterator.fragment().charFormat().foreground().color().name())
+                iterator += 1
+            block = block.next()
+        # No default Qt blue: links use the theme's link color.
+        assert links and set(links) == {themes.style("@support_link")}
+        # The next message resumes the same agent session.
+        view.input.setPlainText("And chairs")
+        view.send()
+        assert ScriptedRun.started[-1][1] == "synthetic-session"
+        view.stop()
+        pump(application, view)
+        assert any(isinstance(part, QtWidgets.QLabel) and part.text() == "Stopped." for part in view.messages[-1].parts)
+        # Theme changes recolor code and Markdown that are already shown.
+        for identifier in ("forest", "graphite"):
+            themes.select(identifier)
+            themes.apply_all([panel])
+            view.apply_theme()
+            application.processEvents()
+            assert codes[0].highlighter.formats["keyword"].foreground().color().name() == themes.style("@accent")
+        # Narrow panels keep the scene pills, mode switch and message box usable.
+        panel.resize(300, 520)
+        application.processEvents()
+        assert view.send_button.toolButtonStyle() == QtCore.Qt.ToolButtonIconOnly
+        assert panel.mode_switch.isVisible() and panel.scene_label.isVisible()
+        view.new_chat()
+        assert not view.messages and view.session == "" and view.empty.isVisible()
+        panel.mode_switch.chips["activity"].click()
+        assert panel.log.isVisible() and not view.isVisible()
+        panel.chat.dispose()
+        panel.close()
+        # The last mode and agent come back after a restart, from the real settings file.
+        stored = Settings(folder / "panel-ui.ini")
+        client.settings = stored
+        client.save_setting = lambda section, values: stored.set_many(section, values) or True
+        first = Panel(client, None)
+        first.mode_switch.chips["chat"].click()
+        first.chat.picker.setCurrentIndex(first.chat.picker.findData("opencode"))
+        first.chat.dispose()
+        first.close()
+        client.settings = Settings(folder / "panel-ui.ini")
+        second = Panel(client, None)
+        assert second.mode == "chat" and second.chat.client_id == "opencode" and second.chat.picker.currentData() == "opencode"
+        second.chat.dispose()
+        second.close()
+    finally:
+        chat.AgentRun, chat.find_executable = original_run, original_find
+        journal.close()
+    print("qt chat fixture passed")
+
+
+if __name__ == "__main__":
+    run()

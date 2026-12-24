@@ -412,6 +412,7 @@ class Client:
         # Use the controller's actual objects, including hidden dialogs. Qt's
         # top-level enumeration can return base wrappers after module reloads.
         themes.apply_all([self.panel, self.mini] + list(self.dialogs.values()))
+        self.panel.chat.apply_theme()
 
     def show_skills(self):
         # The window shows local skills at once and opens on Community; fresh data arrives in the background.
@@ -733,6 +734,9 @@ class Client:
             pass
         if self.timer:
             self.timer.stop()
+        if hasattr(self, "panel"):
+            # Stop a running chat agent and the MCP stdio server it started.
+            self.panel.chat.dispose()
         if self.transport:
             self.transport.stop()
         for helper in (self.integration, self.skills_helper, self.catalog_helper, self.page_helper, self.update_helper):

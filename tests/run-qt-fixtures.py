@@ -26,7 +26,7 @@ def run():
         result["devicePixelRatio"] = QtWidgets.QApplication.primaryScreen().devicePixelRatio()
         result["requestedScale"] = os.environ.get("MAX_ULTRA_QT_SCALE", "1")
         assert abs(result["devicePixelRatio"] - float(result["requestedScale"])) < 0.05
-        for name in ("qt-svg-fixture.py", "qt-dialog-fixture.py", "qt-ui-fixture.py", "python-client-fixture.py"):
+        for name in ("qt-svg-fixture.py", "qt-dialog-fixture.py", "qt-ui-fixture.py", "qt-chat-fixture.py", "python-client-fixture.py"):
             runpy.run_path(str(ROOT / "tests" / name), run_name="__main__")
         result["ok"] = True
     except Exception:

@@ -17,5 +17,7 @@ if ($interpreters.Count -eq 0) { throw 'Set MAX_ULTRA_PYTHON to a Python 3.7+ de
 foreach ($interpreter in $interpreters) {
     & $interpreter -B (Join-Path $PSScriptRoot '..\tests\python-runtime-test.py')
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $interpreter -B (Join-Path $PSScriptRoot '..\tests\chat-agent-test.py')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 exit 0

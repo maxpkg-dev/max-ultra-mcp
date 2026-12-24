@@ -1,0 +1,180 @@
+# Chat agent adapters and the owned background run, with synthetic agents only: no AI client, Max or scene.
+# Copyright (c) 2026 Lukianenko Vasyl
+# Project website: https://3dground.net
+# Developed by Lukianenko Vasyl
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "python"))
+from max_ultra import agents
+from max_ultra.agents import AgentRun, ClaudeCode, Codex, OpenCode, SYSTEM_PROMPT, start_piped
+
+FAKE_AGENT = r'''
+import json, sys, time
+mode = sys.argv[1]
+prompt = sys.stdin.buffer.read().decode("utf-8")
+sys.stdout = open(sys.stdout.fileno(), "w", encoding="utf-8", closefd=False)
+def say(event):
+    sys.stdout.write(json.dumps(event) + "\n")
+    sys.stdout.flush()
+if mode == "answer":
+    say({"type": "system", "subtype": "init", "session_id": "synthetic-1", "model": "synthetic", "mcp_servers": [{"name": "max-ultra-mcp", "status": "connected"}]})
+    say({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m1"}}, "session_id": "synthetic-1"})
+    say({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Echo: " + prompt.strip()}}, "session_id": "synthetic-1"})
+    say({"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "Echo: " + prompt.strip()}]}, "session_id": "synthetic-1"})
+    say({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": "synthetic-1"})
+elif mode == "login":
+    sys.stderr.write("Not logged in. Please run /login\n")
+    sys.exit(1)
+elif mode == "hang":
+    say({"type": "system", "subtype": "init", "session_id": "synthetic-2", "mcp_servers": []})
+    time.sleep(60)
+'''
+
+
+def drain(run, seconds=20):
+    events, deadline = [], time.monotonic() + seconds
+    while not run.finished and time.monotonic() < deadline:
+        events += run.poll()
+        time.sleep(0.02)
+    return events
+
+
+class AdapterTests(unittest.TestCase):
+    def test_claude_stream_text_tools_and_result(self):
+        adapter = ClaudeCode()
+        lines = [
+            {"type": "system", "subtype": "init", "session_id": "s1", "model": "m", "mcp_servers": [{"name": "max-ultra-mcp", "status": "connected"}]},
+            {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "a"}}},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "**Hi**"}}},
+            {"type": "assistant", "message": {"id": "a", "content": [{"type": "text", "text": "**Hi**"}]}},
+            {"type": "assistant", "message": {"id": "b", "content": [{"type": "tool_use", "id": "t0", "name": "ToolSearch", "input": {"query": "select:x"}},
+                                                                     {"type": "tool_use", "id": "t1", "name": "mcp__max-ultra-mcp__max_run_script", "input": {"activity": "Create wall openings", "script": "x"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t0", "content": "ok"},
+                                                     {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": [{"type": "text", "text": "Script failed\nline 2"}]}]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "**Hi**"},
+        ]
+        events = [event for line in lines for event in adapter.parse(line)]
+        kinds = [event["kind"] for event in events]
+        self.assertEqual(adapter.session, "s1")
+        # Text streamed as deltas is not repeated from the final assistant message.
+        self.assertEqual([event["text"] for event in events if event["kind"] == "text"], ["**Hi**"])
+        tools = [event for event in events if event["kind"] == "tool"]
+        self.assertEqual([(tool["name"], tool["detail"]) for tool in tools], [("max_run_script", "Create wall openings")])
+        done = [event for event in events if event["kind"] == "tool_done"]
+        self.assertEqual(len(done), 1)
+        self.assertFalse(done[0]["ok"])
+        self.assertEqual(done[0]["detail"], "Script failed line 2")
+        self.assertEqual(kinds[-1], "done")
+        self.assertTrue(events[-1]["ok"])
+
+    def test_claude_reports_missing_server_and_login(self):
+        adapter = ClaudeCode()
+        events = adapter.parse({"type": "system", "subtype": "init", "session_id": "s", "mcp_servers": [{"name": "max-ultra-mcp", "status": "failed"}]})
+        self.assertIn("failed", events[-1]["text"])
+        events = adapter.parse({"type": "system", "subtype": "init", "session_id": "s", "mcp_servers": []})
+        self.assertIn("AI Client Setup", events[-1]["text"])
+        done = adapter.parse({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key - Please run /login"})[0]
+        self.assertFalse(done["ok"])
+        self.assertIn("not signed in", done["error"])
+
+    def test_claude_command_resumes_and_allows_only_our_tools(self):
+        command = ClaudeCode().command("claude.exe", "ignored", "abc", "system")
+        self.assertEqual(command[command.index("--allowedTools") + 1], "mcp__max-ultra-mcp")
+        self.assertEqual(command[-2:], ["--resume", "abc"])
+        self.assertNotIn("ignored", command)
+        self.assertNotIn("--resume", ClaudeCode().command("claude.exe", "", "", "system"))
+
+    def test_codex_events(self):
+        adapter = Codex()
+        lines = [{"type": "thread.started", "thread_id": "th"}, {"type": "turn.started"},
+                 {"type": "item.started", "item": {"id": "i1", "type": "mcp_tool_call", "server": "max-ultra-mcp", "tool": "max_create_box", "arguments": {"name": "Table"}}},
+                 {"type": "item.completed", "item": {"id": "i1", "type": "mcp_tool_call", "tool": "max_create_box", "status": "completed"}},
+                 {"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": "Created."}},
+                 {"type": "turn.completed", "usage": {}}]
+        events = [event for line in lines for event in adapter.parse(line)]
+        self.assertEqual(adapter.session, "th")
+        self.assertEqual([event["kind"] for event in events], ["session", "thinking", "tool", "tool", "tool_done", "text", "done"])
+        self.assertEqual(events[2]["detail"], "Table")
+        self.assertEqual(Codex().command("codex.exe", "", "th", "s")[-3:], ["resume", "th", "-"])
+        self.assertTrue(adapter.prepare("hi", "", "context").startswith("context"))
+        self.assertEqual(adapter.prepare("hi", "th", "context"), "hi")
+        failed = Codex().parse({"type": "turn.failed", "error": {"message": "401 Unauthorized"}})[0]
+        self.assertIn("not signed in", failed["error"])
+
+    def test_opencode_events(self):
+        adapter = OpenCode()
+        lines = [{"type": "step_start", "sessionID": "ses_1", "part": {}},
+                 {"type": "tool_use", "sessionID": "ses_1", "part": {"callID": "c1", "tool": "max-ultra-mcp_max_scene_summary", "state": {"status": "completed", "input": {}}}},
+                 {"type": "text", "sessionID": "ses_1", "part": {"type": "text", "text": "Scene has 3 objects."}}]
+        events = [event for line in lines for event in adapter.parse(line)]
+        self.assertEqual(adapter.session, "ses_1")
+        self.assertEqual([event["kind"] for event in events], ["session", "thinking", "tool", "tool_done", "text"])
+        self.assertEqual(events[2]["name"], "max_scene_summary")
+        self.assertEqual(OpenCode().command("opencode.exe", "", "ses_1", "s")[-2:], ["--session", "ses_1"])
+
+    def test_system_prompt_is_safe_for_command_shims(self):
+        system = SYSTEM_PROMPT.format(year=2027, pid=1234)
+        self.assertIsNone(agents.UNSAFE_FOR_SHIM.search(system))
+        self.assertIn("1234", system)
+
+    def test_tool_detail_is_short_and_single_line(self):
+        self.assertEqual(agents.tool_detail({"activity": "  Assign\n tree   materials "}), "Assign tree materials")
+        self.assertTrue(agents.tool_detail({"name": "x" * 200}).endswith("..."))
+        self.assertEqual(agents.tool_detail('{"name": "Box"}'), "Box")
+        self.assertEqual(agents.tool_detail("not json"), "")
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.script = pathlib.Path(self.folder.name) / "fake_agent.py"
+        self.script.write_text(FAKE_AGENT, encoding="utf-8")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def start(self, mode, prompt="Hello Max"):
+        launcher = lambda command, cwd, environment: start_piped([sys.executable, str(self.script), mode], cwd, environment)
+        return AgentRun(ClaudeCode(), "claude.exe", prompt, "", "system", pathlib.Path(self.folder.name) / "chat", launcher=launcher)
+
+    def test_answer_streams_through_the_queue(self):
+        run = self.start("answer", "Gr\u00f6\u00dfe \u2013 caf\u00e9 \u2713")
+        events = drain(run)
+        self.assertTrue(run.finished)
+        texts = [event["text"] for event in events if event["kind"] == "text"]
+        self.assertEqual(texts, ["Echo: Gr\u00f6\u00dfe \u2013 caf\u00e9 \u2713"])
+        self.assertEqual(events[-1]["kind"], "done")
+        self.assertTrue(events[-1]["ok"])
+        self.assertEqual(run.adapter.session, "synthetic-1")
+
+    def test_exit_without_result_reports_stderr_hint(self):
+        events = drain(self.start("login"))
+        self.assertEqual(events[-1]["kind"], "done")
+        self.assertFalse(events[-1]["ok"])
+        self.assertIn("not signed in", events[-1]["error"])
+
+    def test_stop_kills_the_owned_process(self):
+        run = self.start("hang")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not any(event["kind"] == "session" for event in run.poll()):
+            time.sleep(0.02)
+        run.stop()
+        events = drain(run)
+        self.assertTrue(run.finished)
+        self.assertTrue(events[-1].get("stopped"))
+        self.assertIsNotNone(run.process.poll())
+
+    def test_unsafe_shim_arguments_are_refused(self):
+        with self.assertRaises(ValueError):
+            AgentRun(ClaudeCode(), "claude.cmd", "hi", "", 'say "hi" & exit', self.folder.name, launcher=lambda *args: None)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

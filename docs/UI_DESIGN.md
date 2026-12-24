@@ -130,6 +130,22 @@ View details opens `SkillDetailsWindow`. It is created once and reused: choosing
 
 A community skill that is not installed has no local files, so the window shows its published description instead: one bounded request for `docs/skills/<id>.md` on the catalog site, started through its own helper slot (`page_operation()`), rendered by the same Markdown path. While it loads, `LoadingOverlay` covers only the document area: the recessed theme color at alpha 175/255, a faint circular track and an accent-colored arc advanced 12 degrees by a 40 ms Qt timer. A description read once is kept for the session and shown again without a request; an answer for a skill that is no longer shown is ignored. Relative links open in the browser and only inside the catalog site. When the description cannot be loaded, the document is replaced by one centered sentence and a centered Open Online Page action.
 
+## Chat
+
+`python/max_ultra/chat.py` holds the chat page of the main panel; `python/max_ultra/agents.py` runs the agent. Two `FilterChip` switches, Activity and Chat, sit at the right of the scene pills. They show the journal or the chat in the panel's flexible area and remember the choice in `[panel] mode`. Search and Go to Latest belong to the journal and are hidden in chat.
+
+The chat field uses the journal's background and border with an 8 px radius. Its top row holds the agent picker (`ThemedComboBox`) and New Chat; below a rule is the conversation, a scroll area without a horizontal scrollbar, and at the bottom the message box: a rounded `field_background` frame with the focus color as its border while it has focus, the input and Send inside it. The input grows from one to six lines, wrapped lines included, then scrolls. Enter sends, Shift+Enter starts a new line. While the agent works, Send becomes a red Stop in the shared destructive style and the agent picker is disabled.
+
+An empty chat shows one muted sentence and four suggestion chips in two columns. Check the scene and Find missing textures only read the scene, so a click sends them at once. Sort objects into layers and Remove empty layers change the scene: a click shows an inline card in the warning colors that names the change, with Cancel and Yes, Change the Scene; only Yes sends. Each chip's tooltip holds the full prompt and whether it changes the scene. In notices and the empty sentence, AI Client Setup is a link that opens that window (local models for OpenCode, cloud agents otherwise) and web addresses open the browser. The agent choice is saved in `[chat] client`.
+
+Your messages are right-aligned bubbles (button background, 10 px radius, at most 80% of the width). A reply starts with the agent's name in muted text. Its text is split into Markdown segments and fenced code segments. Markdown is imported by Qt (`QTextDocument.setMarkdown`, GitHub dialect, raw HTML not interpreted, no resources loaded) and restyled from the theme: text, `support_link` underlined links, inline code in Consolas on `recessed_background`, headings 1.45/1.25/1.1 times the text size, 135% line height, tables with `pane_border` cell borders and a `recessed_background` header. Only http, https and mailto links open. A code segment is a `recessed_background` frame with a 6 px radius, the language and Copy on its header row, and unwrapped Consolas text with a compact horizontal scrollbar when needed. Highlighting uses existing roles: keywords `accent`, strings `log_success`, numbers `log_warning`, comments italic `muted_text`, function names `log_info`, constants `log_system`; it knows Python, MAXScript, JavaScript and TypeScript, JSON, PowerShell and shell. Consecutive tool calls form one recessed list with a spinner, a green check or a red cross per call, the tool name in Consolas and its activity label; a failed call shows its first error line. Notices and errors use `StatusBanner`. While the agent runs, a spinner line says Thinking, Writing or Working in 3ds Max.
+
+Text sizes follow the journal's point size for the panel width (8 to 18 pt); code is half a point smaller, labels one or two points smaller. Fonts are set through style sheets, because the shared window style sheet overrides `setFont()`. Streaming re-renders only the last segment at most every 50 ms, and existing segment widgets are kept while the reply grows, so text does not flicker. The view follows new text only while it is scrolled to the bottom.
+
+QTextBrowser was chosen over Qt WebEngine: both exist in 3ds Max 2022 (PySide2) and 2027 (PySide6), but WebEngine starts a Chromium process, needs initialization before the application exists, and would not share the panel's Qt styling. QTextBrowser renders identically in every supported version.
+
+The agent is a hidden process started suspended and placed in a kill-on-close job before it resumes, the same way as other helpers, so Stop and closing the script end it together with the MCP stdio server it started. The prompt goes through standard input, never a command line. Reader threads put parsed events in a queue; a 50 ms Qt timer on the main thread is the only consumer, so 3ds Max is never touched from another thread. Claude Code runs as `claude -p --output-format stream-json --verbose --include-partial-messages --allowedTools mcp__max-ultra-mcp` with a short system prompt naming this 3ds Max process, and later messages add `--resume` with the session id. Codex (`codex exec --json`) and OpenCode (`opencode run --format json`) adapters exist but have been tested with recorded output only. The conversation lives in memory for the 3ds Max session.
+
 ## Where to make changes
 
 | File or symbol | Responsibility |
@@ -140,11 +156,13 @@ A community skill that is not installed has no local files, so the window shows 
 | `ActionButton`, `JournalDelegate`, `JournalView` | Custom icon/text rendering and journal layout |
 | `Window`, `LoadingOverlay` | Common window behavior and the document loading veil |
 | `python/max_ultra/dialogs.py` | Settings, AI setup, skill help and the shared skill document browser |
+| `python/max_ultra/chat.py`, `python/max_ultra/agents.py` | Chat page, Markdown and code rendering, the background agent and its adapters |
 | `python/max_ultra/skills_window.py` | Skills cards, filter chips, catalog loading, automatic updates and the details window |
 | `python/max_ultra/qt.py` | Qt compatibility, native shadow and keyboard integration |
 | `python/max_ultra/themes.py`, `assets/themes/` | Theme loading, named colors and live application |
 | `tests/qt-ui-fixture.py` | Breakpoint transitions, icons, journal behavior and sizing |
 | `tests/qt-dialog-fixture.py` | Dialog layouts, opacity, skill cards and the details window |
+| `tests/qt-chat-fixture.py`, `tests/chat-agent-test.py` | Chat rendering, mode switch, message box, agent events, Stop and failures |
 | `tests/qt-community-fixture.py` | Skills catalog, cached opening, automatic updates, busy states and the import report |
 
 Verify changes in both PySide2 and PySide6. Test shrinking after enlargement, theme switching, visible scrollbars, long messages, DPI scaling and keyboard interaction. Standalone Qt fixture results do not replace real-Max checks of ownership, focus, modal dialogs and multi-monitor behavior. Keep required runtime assets in `maxpkg-files.txt` when adding new files.

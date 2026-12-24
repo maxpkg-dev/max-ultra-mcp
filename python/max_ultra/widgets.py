@@ -1146,6 +1146,11 @@ class Panel(Window):
         self.scene_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         self.scene_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         status_row.addWidget(self.scene_label, 1)
+        # Resolved here: chat imports widgets for its shared controls.
+        from .chat import ChatView, ModeSwitch
+        self.mode_switch = ModeSwitch()
+        self.mode_switch.changed.connect(self.set_mode)
+        status_row.addWidget(self.mode_switch)
         self.outer.addLayout(status_row)
         self.filters = QtWidgets.QWidget()
         filters = QtWidgets.QHBoxLayout(self.filters)
@@ -1184,6 +1189,9 @@ class Panel(Window):
         self.log.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.log.doubleClicked.connect(self.show_message)
         self.outer.addWidget(self.log, 1)
+        self.chat = ChatView(client, self)
+        self.chat.hide()
+        self.outer.addWidget(self.chat, 1)
         self.storage_error = QtWidgets.QLabel()
         self.storage_error.setWordWrap(True)
         themes.set_style(self.storage_error, "color: @storage_error")
@@ -1233,7 +1241,27 @@ class Panel(Window):
         self._unread = 0
         self._opened_once = False
         self.update_ai()
+        self.mode = "activity"
+        self.set_mode(settings.get("panel", "mode", "activity") if settings else "activity", persist=False)
         self.donate_button.setFocus(Qt.OtherFocusReason)
+
+    def set_mode(self, mode, persist=True):
+        """Show the activity log or the chat in the panel's flexible area."""
+        mode = "chat" if mode == "chat" else "activity"
+        self.mode = mode
+        self.mode_switch.select(mode)
+        chat = mode == "chat"
+        self.log.setVisible(not chat)
+        self.chat.setVisible(chat)
+        if chat:
+            self.filters.hide()
+            self.latest.hide()
+            self.chat.input.setFocus()
+        elif self._unread:
+            self.latest.show()
+        save = getattr(self.client, "save_setting", None)
+        if persist and save:
+            save("panel", {"mode": mode})
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1242,6 +1270,8 @@ class Panel(Window):
             self.go_latest()
 
     def show_search(self):
+        if self.mode == "chat":
+            return
         self.filters.show()
         self.search.setFocus()
 
@@ -1349,12 +1379,16 @@ class Panel(Window):
         for label in (self.scene_label, self.support, self.storage_error):
             themes.set_style(label, 'font-size:{}pt;'.format(8 if tiny else 18 if extra_large else 14 if large else 11) + ('color:@storage_error;' if label is self.storage_error else ''))
         self.support.update_text()
+        self.mode_switch.set_compact(tiny or self.width() < 520)
+        self.chat.set_controls(button_size, 14 if tiny else 34 if extra_large else 26 if large else 20, tiny, large, extra_large)
         self.top_row.invalidate()
 
     def update_journal_density(self):
         # Window dimensions are logical pixels; point sizes retain DPI scaling.
         point_size = 18 if self.width() >= 1800 else 14 if self.width() > 1250 else 8 if self.width() < 350 else 9 if self.width() < 420 or self.height() < 300 else 10 if self.width() < 520 or self.height() < 380 else 11
         delegate = self.log.itemDelegate()
+        if hasattr(self, "chat"):
+            self.chat.set_points(point_size)
         padding = {8: 1, 9: 2, 10: 3, 11: 4, 14: 6, 18: 8}[point_size]
         row_height = QtGui.QFontMetrics(QtGui.QFont("Consolas", point_size)).height() + padding
         header = self.log.verticalHeader()
@@ -1383,7 +1417,7 @@ class Panel(Window):
         elif self.model.total > previous:
             self._unread += self.model.total - previous
             self.latest.setText("{} New Messages - Go to Latest".format(self._unread))
-            self.latest.show()
+            self.latest.setVisible(self.mode != "chat")
         self.scene_label.scene_path = getattr(self.client, "scene_path", "")
         self.scene_label.setText(getattr(self.client, "scene_context", ""))
         self.scene_label.setToolTip(getattr(self.client, "scene_context", ""))

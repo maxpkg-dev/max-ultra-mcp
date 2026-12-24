@@ -258,3 +258,7 @@ assets/icons/square-dashed.svg
 
 core/community-skills.js
 python/max_ultra/skills_window.py
+python/max_ultra/agents.py
+python/max_ultra/chat.py
+assets/icons/plus.svg
+assets/icons/square.svg

@@ -1,0 +1,1206 @@
+# In-panel chat with the user's own AI agent: themed Markdown, highlighted code, compact tool steps.
+# Copyright (c) 2026 Lukianenko Vasyl
+# Project website: https://3dground.net
+# Developed by Lukianenko Vasyl
+
+import html
+import os
+from pathlib import Path
+import re
+
+from . import themes
+from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
+from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE
+from .skills_window import FilterChip, StatusBanner, CHIP_STYLE
+from .agents import ADAPTERS, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable
+
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
+# (label, prompt, what changes in the scene or "" for read-only). A suggestion that changes the scene asks first.
+SUGGESTIONS = (
+    ("Check the scene", "Check the current 3ds Max scene and report problems in a short table: objects without materials, missing texture files, "
+     "system units that do not match the display units, duplicate object names and unusually heavy objects. Do not change anything.", ""),
+    ("Find missing textures", "List the texture files this scene cannot find, with the materials and objects that use them. Do not change anything.", ""),
+    ("Sort objects into layers", "Sort the scene objects into layers by kind: Architecture, Furniture, Lighting, Cameras and Helpers. "
+     "Create only the layers that are needed, move each object to its layer and report how many objects moved. Do not rename, delete or change objects.",
+     "Objects move to new layers named Architecture, Furniture, Lighting, Cameras and Helpers. Their names, geometry and materials stay as they are."),
+    ("Remove empty layers", "Find layers that hold no objects and no child layers, list them, then delete them. Never delete layer 0 or the current layer.",
+     "Layers with no objects are deleted. Objects and the other layers stay as they are."),
+)
+CONFIRM_STYLE = "QFrame#chatConfirm { background:@log_warning_background; border:1px solid @log_warning; border-radius:6px; } QFrame#chatConfirm QLabel { background:transparent; color:@text; }"
+BUBBLE_STYLE = "QFrame#chatBubble { background:@button_background; border:1px solid @border; border-radius:10px; } QFrame#chatBubble QLabel { background:transparent; color:@text; }"
+STEPS_STYLE = "QFrame#chatSteps { background:@recessed_background; border:none; border-radius:6px; } QFrame#chatSteps QLabel { background:transparent; }"
+CODE_STYLE = "QFrame#chatCode { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatCode QLabel { background:transparent; color:@muted_text; }"
+EDITOR_STYLE = "QPlainTextEdit { background:transparent; border:none; padding:0; color:@field_text; selection-background-color:@selection_background; }"
+COPY_STYLE = "QToolButton { background:transparent; border:none; padding:0 2px; min-height:0; color:@support_link; } QToolButton:hover { background:transparent; color:@selected_text; }"
+INPUT_STYLE = "QPlainTextEdit { background:transparent; color:@field_text; border:none; padding:0; selection-background-color:@selection_background; }"
+COMPOSER_STYLE = "QFrame#chatComposer { background:@field_background; border:1px solid @field_border; border-radius:8px; } QFrame#chatComposer[focused=\"true\"] { border-color:@focus_border; }"
+FIELD_STYLE = "QWidget#chatField { background:@journal_background; border:1px solid @journal_border; border-radius:8px; }"
+# Highlighting uses existing palette roles, so every theme (and the 3ds Max colors theme) colors code with no new entries.
+TOKEN_ROLES = {"keyword": "@accent", "string": "@log_success", "number": "@log_warning", "comment": "@muted_text", "function": "@log_info", "constant": "@log_system"}
+LANGUAGES = {
+    "python": ("#", "and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield", "True False None self"),
+    "maxscript": ("--", "and as at by case catch collect continue coordsys do else exit fn for from function global if in local mapped max min not of off on or parameters persistent plugin rollout return struct then throw to try undo when where while with", "true false undefined unsupplied ok on off selection objects geometry lights cameras helpers shapes rootNode"),
+    "javascript": ("//", "async await break case catch class const continue default delete do else export extends finally for from function if import in instanceof let new of return switch throw try typeof var void while yield", "true false null undefined this"),
+    "powershell": ("#", "begin break catch class continue data do dynamicparam else elseif end exit filter finally for foreach from function if in param process return switch throw trap try until using var while", "$true $false $null"),
+    "bash": ("#", "case do done elif else esac fi for function if in local return select then until while export", "true false"),
+    "json": ("", "", "true false null"),
+}
+ALIASES = {"py": "python", "ms": "maxscript", "mxs": "maxscript", "js": "javascript", "ts": "javascript", "typescript": "javascript", "jsx": "javascript", "tsx": "javascript",
+           "ps1": "powershell", "pwsh": "powershell", "ps": "powershell", "sh": "bash", "shell": "bash", "zsh": "bash", "console": "bash", "jsonc": "json"}
+
+
+def split_markdown(text):
+    """Split a reply into Markdown and fenced-code segments; an unclosed fence while streaming is code to the end."""
+    segments, position = [], 0
+    while True:
+        opening = FENCE.search(text, position)
+        if opening is None:
+            break
+        if opening.start() > position:
+            segments.append(("markdown", text[position:opening.start()], ""))
+        marker = opening.group(1)
+        closing = re.compile(r"^ {0,3}" + re.escape(marker[0]) + "{" + str(len(marker)) + r",}[ \t]*$", re.M).search(text, opening.end())
+        if closing is None:
+            segments.append(("code", text[opening.end():].rstrip("\n"), opening.group(2).lower()))
+            return [segment for segment in segments if segment[0] == "code" or segment[1].strip()]
+        segments.append(("code", text[opening.end():closing.start()].rstrip("\n"), opening.group(2).lower()))
+        position = closing.end()
+    segments.append(("markdown", text[position:], ""))
+    return [segment for segment in segments if segment[0] == "code" or segment[1].strip()]
+
+
+def language_rules(language):
+    name = ALIASES.get(language, language)
+    return name, LANGUAGES.get(name)
+
+
+def tokenize(line, language):
+    """Return (start, length, role) spans for one line; the role names a TOKEN_ROLES entry."""
+    name, rules = language_rules(language)
+    if rules is None:
+        return []
+    comment, keywords, constants = rules
+    keywords, constants = set(keywords.split()), set(constants.split())
+    parts = []
+    if comment:
+        parts.append("(?P<comment>" + re.escape(comment) + ".*$)")
+    parts += [r'(?P<string>"(?:[^"\\]|\\.)*"?|' + ("" if name == "maxscript" else r"'(?:[^'\\]|\\.)*'?|") + r"`[^`]*`?)",
+              r"(?P<number>\b\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\b)",
+              r"(?P<word>\$?[A-Za-z_][\w-]*)" if name == "powershell" else r"(?P<word>[A-Za-z_]\w*)"]
+    spans = []
+    for match in re.finditer("|".join(parts), line):
+        kind = match.lastgroup
+        if kind == "word":
+            word = match.group()
+            lookup = word.lower() if name in ("maxscript", "powershell") else word
+            if lookup in {item.lower() for item in keywords} if name in ("maxscript", "powershell") else lookup in keywords:
+                kind = "keyword"
+            elif lookup in ({item.lower() for item in constants} if name in ("maxscript", "powershell") else constants):
+                kind = "constant"
+            elif line[match.end():].lstrip().startswith("("):
+                kind = "function"
+            else:
+                continue
+        if name == "json" and kind == "string" and line[match.end():].lstrip().startswith(":"):
+            kind = "function"
+        spans.append((match.start(), match.end() - match.start(), kind))
+    return spans
+
+
+class CodeHighlighter(QtGui.QSyntaxHighlighter):
+    def __init__(self, document, language):
+        super().__init__(document)
+        self.language = language
+        self.formats = {}
+        self.refresh_formats()
+
+    def refresh_formats(self):
+        self.formats = {}
+        for role, color in TOKEN_ROLES.items():
+            formatting = QtGui.QTextCharFormat()
+            formatting.setForeground(QtGui.QColor(themes.style(color)))
+            if role == "comment":
+                formatting.setFontItalic(True)
+            self.formats[role] = formatting
+        self.rehighlight()
+
+    def highlightBlock(self, text):
+        name = ALIASES.get(self.language, self.language)
+        start = 0
+        if name in ("javascript", "maxscript"):
+            # Block comments may span lines; the state remembers an open /* ... */.
+            if self.previousBlockState() == 1:
+                end = text.find("*/")
+                if end < 0:
+                    self.setFormat(0, len(text), self.formats["comment"])
+                    self.setCurrentBlockState(1)
+                    return
+                self.setFormat(0, end + 2, self.formats["comment"])
+                start = end + 2
+            self.setCurrentBlockState(0)
+        rest = text[start:]
+        opened = rest.find("/*") if name in ("javascript", "maxscript") else -1
+        visible = rest if opened < 0 else rest[:opened]
+        for offset, length, role in tokenize(visible, self.language):
+            self.setFormat(start + offset, length, self.formats[role])
+        if opened >= 0:
+            closed = rest.find("*/", opened + 2)
+            if closed < 0:
+                self.setFormat(start + opened, len(rest) - opened, self.formats["comment"])
+                self.setCurrentBlockState(1)
+            else:
+                self.setFormat(start + opened, closed + 2 - opened, self.formats["comment"])
+                for offset, length, role in tokenize(rest[closed + 2:], self.language):
+                    self.setFormat(start + closed + 2 + offset, length, self.formats[role])
+
+
+SETUP_LINK = "maxultra:ai-client-setup"
+URL = re.compile(r"https?://[^\s<>\"']+[^\s<>\"'.,;:!?)]")
+
+
+def link_text(text):
+    """Plain chat notices as rich text: AI Client Setup opens that window, web addresses open the browser."""
+    escaped = html.escape(text)
+    escaped = URL.sub(lambda match: '<a href="{0}" style="color:@support_link">{1}</a>'.format(match.group(), match.group().split("://", 1)[1].rstrip("/")), escaped)
+    return escaped.replace("AI Client Setup", '<a href="' + SETUP_LINK + '" style="color:@support_link">AI Client Setup</a>')
+
+
+class ChatBanner(StatusBanner):
+    """StatusBanner whose message may hold links; on_link receives the clicked address."""
+    def __init__(self, root, on_link):
+        super().__init__(root)
+        self.message = ""
+        self.label.setTextFormat(Qt.RichText)
+        self.label.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.label.setOpenExternalLinks(False)
+        self.label.linkActivated.connect(on_link)
+
+    def text(self):
+        return self.message
+
+    def show_message(self, message, kind="info"):
+        self.message = message
+        super().show_message(message, kind)
+        themes.set_label(self.label, link_text(message))
+
+
+def set_font(widget, rules, points, family="Segoe UI"):
+    """Fonts come from style sheets here: the shared window style sheet would override setFont()."""
+    themes.set_style(widget, rules + " * { font-family:'%s'; font-size:%.1fpt; }" % (family, max(6, points)))
+    widget.ensurePolished()
+
+
+def tinted_pixmap(path, color, edge, ratio):
+    size = max(1, round(edge * ratio))
+    pixmap = QtGui.QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QtGui.QPainter(pixmap)
+    QtSvg.QSvgRenderer(str(path)).render(painter, QtCore.QRectF(0, 0, size, size))
+    painter.setCompositionMode(QtGui.QPainter.CompositionMode_SourceIn)
+    painter.fillRect(pixmap.rect(), QtGui.QColor(themes.style(color)))
+    painter.end()
+    pixmap.setDevicePixelRatio(ratio)
+    return pixmap
+
+
+class Spinner(QtWidgets.QWidget):
+    """The accent arc of LoadingOverlay at chat size; ChatView advances every visible spinner from one timer."""
+    def __init__(self, edge=14, parent=None):
+        super().__init__(parent)
+        self.angle = 0
+        self.setFixedSize(edge, edge)
+
+    def advance(self):
+        self.angle = (self.angle + 18) % 360
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        width = max(1.5, self.width() / 7)
+        ring = QtCore.QRectF(width, width, self.width() - 2 * width, self.height() - 2 * width)
+        track = QtGui.QColor(themes.style("@text"))
+        track.setAlpha(55)
+        painter.setPen(QtGui.QPen(track, width))
+        painter.drawEllipse(ring)
+        pen = QtGui.QPen(QtGui.QColor(themes.style("@accent")), width)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        painter.drawArc(ring, -self.angle * 16, 100 * 16)
+        painter.end()
+
+
+class StepIcon(QtWidgets.QStackedWidget):
+    def __init__(self, root, edge):
+        super().__init__()
+        self.root, self.edge = Path(root), edge
+        self.state = "running"
+        self.spinner = Spinner(edge)
+        self.mark = QtWidgets.QLabel()
+        self.addWidget(self.spinner)
+        self.addWidget(self.mark)
+        self.setFixedSize(edge, edge)
+
+    def set_state(self, state):
+        self.state = state
+        self.refresh()
+
+    def refresh(self):
+        if self.state == "running":
+            self.setCurrentWidget(self.spinner)
+            return
+        name, color = ("check", "@log_success") if self.state == "ok" else ("close", "@log_error")
+        self.mark.setPixmap(tinted_pixmap(self.root / "assets/icons" / (name + ".svg"), color, self.edge, self.devicePixelRatioF()))
+        self.setCurrentWidget(self.mark)
+
+
+class AutoHeightBrowser(QtWidgets.QTextBrowser):
+    """A Markdown segment as tall as its text; the chat scroll area does all scrolling."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setOpenLinks(False)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        themes.set_style(self, "QTextBrowser { background:transparent; border:none; padding:0; color:@field_text; }")
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self.fit_height)
+        self.anchorClicked.connect(self.open_link)
+
+    def fit_height(self, *args):
+        height = int(self.document().size().height()) + 2
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_height()
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def open_link(self, url):
+        # Agent text is untrusted: open only web and mail links, never local files or scripts.
+        if url.scheme().lower() in ("http", "https", "mailto"):
+            QtGui.QDesktopServices.openUrl(url)
+
+    def contextMenuEvent(self, event):
+        from .dialogs import ResponsiveSkillBrowser
+        menu = ResponsiveSkillBrowser.document_menu(self, event.pos())
+        try:
+            menu.exec_(self.viewport().mapToGlobal(event.pos()))
+        finally:
+            menu.deleteLater()
+
+    def loadResource(self, resource_type, url):
+        # Images and other resources in agent Markdown are never fetched.
+        return QtCore.QByteArray()
+
+
+def style_markdown(document, points):
+    """Apply theme colors and Claude-like rhythm to a document Qt imported from Markdown."""
+    text_color = QtGui.QColor(themes.style("@field_text"))
+    link_color = QtGui.QColor(themes.style("@support_link"))
+    muted = QtGui.QColor(themes.style("@muted_text"))
+    code_background = QtGui.QColor(themes.style("@recessed_background"))
+    border = QtGui.QColor(themes.style("@pane_border"))
+    header = QtGui.QColor(themes.style("@recessed_background"))
+    changes = []
+    block = document.begin()
+    while block.isValid():
+        formatting = block.blockFormat()
+        level = formatting.headingLevel()
+        quote = formatting.intProperty(QtGui.QTextFormat.BlockQuoteLevel) if hasattr(QtGui.QTextFormat, "BlockQuoteLevel") else 0
+        cursor = QtGui.QTextCursor(block)
+        if cursor.currentTable() is None:
+            listed = block.textList() is not None
+            formatting.setTopMargin(points * (1.1 if level else 0.15 if listed else 0.25) if block.previous().isValid() else 0)
+            formatting.setBottomMargin(points * (0.35 if level else 0.25 if listed else 0.55))
+            formatting.setLineHeight(135 if not level else 120, 1)  # QTextBlockFormat.ProportionalHeight
+        else:
+            formatting.setTopMargin(0)
+            formatting.setBottomMargin(0)
+        cursor.setBlockFormat(formatting)
+        iterator = block.begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            char = fragment.charFormat()
+            char.setForeground(muted if quote else text_color)
+            if level:
+                char.clearProperty(QtGui.QTextFormat.FontSizeAdjustment)
+                char.setFontPointSize(points * {1: 1.45, 2: 1.25, 3: 1.1}.get(level, 1.0))
+                char.setFontWeight(QtGui.QFont.DemiBold)
+            if char.isAnchor():
+                char.setForeground(link_color)
+                char.setFontUnderline(True)
+            if char.fontFixedPitch():
+                char.setFont(QtGui.QFont("Consolas"), QtGui.QTextCharFormat.FontPropertiesSpecifiedOnly)
+                char.setFontPointSize(max(6, points - 0.5))
+                char.setBackground(code_background)
+            changes.append((fragment.position(), fragment.length(), char))
+            iterator += 1
+        block = block.next()
+    for position, length, char in changes:
+        cursor = QtGui.QTextCursor(document)
+        cursor.setPosition(position)
+        cursor.setPosition(position + length, QtGui.QTextCursor.KeepAnchor)
+        cursor.setCharFormat(char)
+    frames = list(document.rootFrame().childFrames())
+    while frames:
+        frame = frames.pop()
+        frames.extend(frame.childFrames())
+        if isinstance(frame, QtGui.QTextTable):
+            formatting = frame.format()
+            formatting.setBorder(1)
+            formatting.setBorderStyle(QtGui.QTextFrameFormat.BorderStyle_Solid)
+            formatting.setBorderBrush(QtGui.QBrush(border))
+            if hasattr(formatting, "setBorderCollapse"):
+                formatting.setBorderCollapse(True)
+            formatting.setCellSpacing(0)
+            formatting.setCellPadding(max(3, points * 0.45))
+            formatting.setTopMargin(points * 0.3)
+            formatting.setBottomMargin(points * 0.7)
+            frame.setFormat(formatting)
+            for row in range(frame.rows()):
+                for column in range(frame.columns()):
+                    # With collapsed borders Qt draws the cell edges, not the table's.
+                    cell = frame.cellAt(row, column)
+                    cell_format = cell.format().toTableCellFormat()
+                    if hasattr(cell_format, "setBorder"):
+                        cell_format.setBorder(1)
+                        cell_format.setBorderBrush(QtGui.QBrush(border))
+                        cell_format.setBorderStyle(QtGui.QTextFrameFormat.BorderStyle_Solid)
+                    if row == 0:
+                        cell_format.setBackground(QtGui.QBrush(header))
+                    cell.setFormat(cell_format)
+            for column in range(frame.columns()):
+                cell = frame.cellAt(0, column)
+                cursor = cell.firstCursorPosition()
+                cursor.setPosition(cell.lastCursorPosition().position(), QtGui.QTextCursor.KeepAnchor)
+                bold = QtGui.QTextCharFormat()
+                bold.setFontWeight(QtGui.QFont.DemiBold)
+                cursor.mergeCharFormat(bold)
+
+
+class MarkdownSegment(AutoHeightBrowser):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.source = None
+        self.points = 0
+
+    def render(self, text, points, force=False):
+        if text == self.source and points == self.points and not force:
+            return
+        self.source, self.points = text, points
+        font = QtGui.QFont("Segoe UI")
+        font.setPointSizeF(points)
+        self.document().setDefaultFont(font)
+        self.document().setMarkdown(text, QtGui.QTextDocument.MarkdownDialectGitHub | QtGui.QTextDocument.MarkdownNoHTML)
+        style_markdown(self.document(), points)
+        self.fit_height()
+
+
+class CodeEditor(QtWidgets.QPlainTextEdit):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        themes.set_style(self, EDITOR_STYLE)
+        self.horizontalScrollBar().setProperty("scrollDensity", "compact")
+        self.horizontalScrollBar().rangeChanged.connect(lambda *args: self.fit_height())
+
+    def fit_height(self):
+        lines = max(1, self.document().blockCount())
+        bar = self.horizontalScrollBar()
+        extra = bar.sizeHint().height() if bar.maximum() > 0 else 0
+        height = int(lines * self.fontMetrics().lineSpacing() + 2 * self.document().documentMargin() + extra + 2)
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta()
+        if abs(delta.x()) > abs(delta.y()) or event.modifiers() & Qt.ShiftModifier:
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class CodeSegment(QtWidgets.QFrame):
+    """A fenced block: language and Copy on a header row, highlighted monospace text below."""
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.setObjectName("chatCode")
+        themes.set_style(self, CODE_STYLE)
+        self.source = None
+        self.points = 0
+        self.language = ""
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(10, 4, 6, 6)
+        layout.setSpacing(2)
+        heading = QtWidgets.QHBoxLayout()
+        self.label = QtWidgets.QLabel()
+        self.label.setTextFormat(Qt.PlainText)
+        heading.addWidget(self.label, 1)
+        self.copy_button = copy_action(root, "Copy", lambda: self.source or "")
+        self.copy_button.setMinimumSize(0, 0)
+        self.copy_button.setIconSize(QtCore.QSize(13, 13))
+        themes.set_style(self.copy_button, COPY_STYLE)
+        heading.addWidget(self.copy_button)
+        layout.addLayout(heading)
+        self.editor = CodeEditor()
+        self.highlighter = CodeHighlighter(self.editor.document(), "")
+        layout.addWidget(self.editor)
+
+    def render(self, text, language, points, force=False):
+        if text == self.source and language == self.language and points == self.points and not force:
+            return
+        changed_points = points != self.points
+        self.points = points
+        if changed_points or force:
+            set_font(self.editor, EDITOR_STYLE, points - 0.5, "Consolas")
+            set_font(self.label, "QLabel { background:transparent; color:@muted_text; }", points - 2)
+            set_font(self.copy_button, COPY_STYLE, points - 2)
+        if language != self.language or force:
+            self.language = language
+            self.highlighter.language = language
+            self.label.setText(language or "code")
+            if force:
+                self.highlighter.refresh_formats()
+        if text != self.source:
+            # Streaming appends to the end; keep the selection of a finished block.
+            self.source = text
+            self.editor.setPlainText(text)
+        self.editor.fit_height()
+
+
+class TextPart(QtWidgets.QWidget):
+    """One stretch of reply text as Markdown and code segments, rebuilt only when its shape changes."""
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.root = root
+        self.text = ""
+        self.widgets = []
+        self.shape = []
+        self.layout_ = QtWidgets.QVBoxLayout(self)
+        self.layout_.setContentsMargins(0, 0, 0, 0)
+        self.layout_.setSpacing(6)
+
+    def render(self, points, force=False):
+        segments = split_markdown(self.text)
+        shape = [segment[0] for segment in segments]
+        if shape != self.shape:
+            # Keep widgets whose kind is unchanged so streaming text does not flicker.
+            keep = 0
+            while keep < min(len(shape), len(self.shape)) and shape[keep] == self.shape[keep]:
+                keep += 1
+            for widget in self.widgets[keep:]:
+                self.layout_.removeWidget(widget)
+                widget.deleteLater()
+            self.widgets = self.widgets[:keep]
+            for kind in shape[keep:]:
+                widget = MarkdownSegment(self) if kind == "markdown" else CodeSegment(self.root, self)
+                self.layout_.addWidget(widget)
+                self.widgets.append(widget)
+            self.shape = shape
+        for widget, (kind, text, language) in zip(self.widgets, segments):
+            if kind == "markdown":
+                widget.render(text.strip("\n"), points, force)
+            else:
+                widget.render(text, language, points, force)
+
+
+class ToolSteps(QtWidgets.QFrame):
+    """Consecutive tool calls as one compact recessed list."""
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.root = root
+        self.setObjectName("chatSteps")
+        themes.set_style(self, STEPS_STYLE)
+        self.rows = {}
+        self.points = 11
+        self.layout_ = QtWidgets.QVBoxLayout(self)
+        self.layout_.setContentsMargins(10, 5, 10, 5)
+        self.layout_.setSpacing(2)
+
+    def add(self, identifier, name, detail):
+        if identifier in self.rows:
+            return
+        row = QtWidgets.QWidget(self)
+        row.setStyleSheet("background:transparent")
+        line = QtWidgets.QHBoxLayout(row)
+        line.setContentsMargins(0, 1, 0, 1)
+        line.setSpacing(7)
+        status = StepIcon(self.root, 13)
+        line.addWidget(status)
+        title = QtWidgets.QLabel(name)
+        title.setTextFormat(Qt.PlainText)
+        themes.set_style(title, "color:@log_info; font-family:Consolas;")
+        line.addWidget(title)
+        note = QtWidgets.QLabel(detail)
+        note.setTextFormat(Qt.PlainText)
+        note.setMinimumWidth(0)
+        note.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        themes.set_style(note, "color:@muted_text;")
+        line.addWidget(note, 1)
+        self.layout_.addWidget(row)
+        error = QtWidgets.QLabel()
+        error.setTextFormat(Qt.PlainText)
+        error.setWordWrap(True)
+        themes.set_style(error, "color:@log_error; padding-left:20px;")
+        error.hide()
+        self.layout_.addWidget(error)
+        self.rows[identifier] = (status, title, note, error)
+        self.set_points(self.points)
+
+    def finish(self, identifier, ok, detail):
+        if identifier in self.rows:
+            status, _, _, error = self.rows[identifier]
+            status.set_state("ok" if ok else "failed")
+            if detail and not ok:
+                error.setText(detail)
+                error.show()
+            return True
+        return False
+
+    def finish_all(self, ok):
+        for status, _, _, _ in self.rows.values():
+            if status.state == "running":
+                status.set_state("ok" if ok else "failed")
+
+    def set_points(self, points):
+        self.points = points
+        for status, title, note, error in self.rows.values():
+            set_font(title, "QLabel { color:@log_info; background:transparent; }", points - 1, "Consolas")
+            set_font(note, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+            set_font(error, "QLabel { color:@log_error; background:transparent; padding-left:20px; }", points - 1)
+
+    def refresh_icons(self):
+        for status, _, _, _ in self.rows.values():
+            status.refresh()
+
+
+class AssistantMessage(QtWidgets.QWidget):
+    def __init__(self, root, label, parent=None, on_link=None):
+        super().__init__(parent)
+        self.root = root
+        self.on_link = on_link or (lambda address: None)
+        self.parts = []
+        self.dirty = set()
+        self.points = 11
+        self.layout_ = QtWidgets.QVBoxLayout(self)
+        self.layout_.setContentsMargins(0, 0, 0, 0)
+        self.layout_.setSpacing(8)
+        self.caption = QtWidgets.QLabel(label)
+        self.caption.setTextFormat(Qt.PlainText)
+        themes.set_style(self.caption, "color:@muted_text; background:transparent;")
+        self.layout_.addWidget(self.caption)
+        self.status = QtWidgets.QWidget(self)
+        self.status.setStyleSheet("background:transparent")
+        status = QtWidgets.QHBoxLayout(self.status)
+        status.setContentsMargins(0, 0, 0, 0)
+        status.setSpacing(7)
+        self.spinner = Spinner(13)
+        status.addWidget(self.spinner)
+        self.status_label = QtWidgets.QLabel("Thinking...")
+        themes.set_style(self.status_label, "color:@muted_text; background:transparent;")
+        status.addWidget(self.status_label, 1)
+        self.layout_.addWidget(self.status)
+        self.status.hide()
+
+    def insert(self, widget):
+        self.layout_.insertWidget(self.layout_.indexOf(self.status), widget)
+
+    def add_text(self, text):
+        if not self.parts or not isinstance(self.parts[-1], TextPart):
+            self.parts.append(TextPart(self.root, self))
+            self.insert(self.parts[-1])
+        self.parts[-1].text += text
+        self.dirty.add(self.parts[-1])
+
+    def add_tool(self, identifier, name, detail):
+        if not self.parts or not isinstance(self.parts[-1], ToolSteps):
+            self.parts.append(ToolSteps(self.root, self))
+            self.parts[-1].set_points(self.points)
+            self.insert(self.parts[-1])
+        self.parts[-1].add(identifier, name, detail)
+
+    def finish_tool(self, identifier, ok, detail):
+        for part in reversed(self.parts):
+            if isinstance(part, ToolSteps) and part.finish(identifier, ok, detail):
+                return
+
+    def add_banner(self, text, kind):
+        banner = ChatBanner(self.root, self.on_link)
+        banner.show_message(text, kind)
+        self.parts.append(banner)
+        self.insert(banner)
+        return banner
+
+    def add_note(self, text):
+        note = QtWidgets.QLabel(text)
+        note.setTextFormat(Qt.PlainText)
+        themes.set_style(note, "color:@muted_text; background:transparent; font-style:italic;")
+        self.parts.append(note)
+        self.insert(note)
+
+    def set_running(self, running, text="Thinking..."):
+        self.status_label.setText(text)
+        self.status.setVisible(running)
+
+    def finish(self, ok):
+        self.set_running(False)
+        for part in self.parts:
+            if isinstance(part, ToolSteps):
+                part.finish_all(ok)
+
+    def render(self, points, force=False):
+        if points != self.points:
+            force = True
+        self.points = points
+        set_font(self.caption, "QLabel { color:@muted_text; background:transparent; }", points - 2)
+        set_font(self.status_label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+        for part in self.parts:
+            if isinstance(part, TextPart) and (force or part in self.dirty):
+                part.render(points, force)
+            elif isinstance(part, ToolSteps) and force:
+                part.set_points(points)
+                part.refresh_icons()
+        self.dirty.clear()
+
+    def plain_text(self):
+        return "\n\n".join(part.text for part in self.parts if isinstance(part, TextPart))
+
+
+class UserMessage(QtWidgets.QWidget):
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
+        self.bubble = QtWidgets.QFrame()
+        self.bubble.setObjectName("chatBubble")
+        themes.set_style(self.bubble, BUBBLE_STYLE)
+        inner = QtWidgets.QVBoxLayout(self.bubble)
+        inner.setContentsMargins(11, 7, 11, 7)
+        self.label = QtWidgets.QLabel(text)
+        self.label.setTextFormat(Qt.PlainText)
+        self.label.setWordWrap(True)
+        self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        inner.addWidget(self.label)
+        row.addWidget(self.bubble)
+
+    def set_limits(self, width, points):
+        set_font(self.label, "QLabel { background:transparent; color:@text; }", points)
+        limit = max(120, int(width * 0.8))
+        natural = self.label.fontMetrics().boundingRect(0, 0, 100000, 1000, 0, self.label.text()).width() + 24
+        self.bubble.setFixedWidth(min(limit, natural))
+
+
+class ChatInput(QtWidgets.QPlainTextEdit):
+    submitted = QtCore.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTabChangesFocus(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setPlaceholderText("Ask the agent to work in this scene")
+        self.setToolTip("Enter sends the message, Shift+Enter starts a new line")
+        self.setAccessibleName("Chat message")
+        themes.set_style(self, INPUT_STYLE)
+        self.document().contentsChanged.connect(self.fit_height)
+        self.focus_changed = None
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if self.focus_changed:
+            self.focus_changed(True)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if self.focus_changed:
+            self.focus_changed(False)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Wrapped lines change with the width, so the box grows or shrinks with it too.
+        QtCore.QTimer.singleShot(0, self.fit_height)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
+            self.submitted.emit()
+            return
+        super().keyPressEvent(event)
+
+    MAX_LINES = 6
+
+    def line_count(self):
+        # The plain-text layout measures its document in lines, wrapped lines included.
+        return max(1, int(round(self.document().size().height())))
+
+    def fit_height(self):
+        lines = min(self.MAX_LINES, self.line_count())
+        height = int(lines * self.fontMetrics().lineSpacing() + 2 * self.document().documentMargin() + 2)
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+
+class ModeSwitch(QtWidgets.QWidget):
+    """Activity and Chat chips; the panel shows one of the two views below them."""
+    changed = QtCore.Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.group = QtWidgets.QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.chips = {}
+        for key, label in (("activity", "Activity"), ("chat", "Chat")):
+            chip = FilterChip(label)
+            chip.setAccessibleName("Show " + label)
+            chip.setToolTip("Show the activity log" if key == "activity" else "Chat with your AI agent")
+            chip.clicked.connect(lambda checked=False, selected=key: self.select(selected, True))
+            self.group.addButton(chip)
+            self.chips[key] = chip
+            row.addWidget(chip)
+        self.mode = "activity"
+        self.chips["activity"].setChecked(True)
+
+    def select(self, mode, notify=False):
+        mode = mode if mode in self.chips else "activity"
+        self.chips[mode].setChecked(True)
+        changed = mode != self.mode
+        self.mode = mode
+        if notify and changed:
+            self.changed.emit(mode)
+
+    def set_compact(self, compact):
+        for chip in self.chips.values():
+            chip.set_compact(compact)
+
+
+class ChatView(QtWidgets.QWidget):
+    """The chat page of the panel. The agent runs as an owned background process; Qt is touched only here."""
+    def __init__(self, client, parent=None):
+        super().__init__(parent)
+        self.client = client
+        self.root = Path(client.root)
+        self.session = ""
+        self.run = None
+        self.current = None
+        self.points = 11
+        self.messages = []
+        settings = getattr(client, "settings", None)
+        self.client_id = settings.get("chat", "client", "claudeCode") if settings else "claudeCode"
+        if self.client_id not in [adapter.identifier for adapter in ADAPTERS]:
+            self.client_id = "claudeCode"
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+        self.field = QtWidgets.QWidget()
+        self.field.setObjectName("chatField")
+        self.field.setAttribute(Qt.WA_StyledBackground, True)
+        themes.set_style(self.field, FIELD_STYLE)
+        field = QtWidgets.QVBoxLayout(self.field)
+        field.setContentsMargins(1, 1, 1, 1)
+        field.setSpacing(0)
+        toolbar = QtWidgets.QHBoxLayout()
+        toolbar.setContentsMargins(10, 7, 8, 7)
+        toolbar.setSpacing(8)
+        self.picker = ThemedComboBox(self.root)
+        self.picker.setAccessibleName("AI agent for chat")
+        for adapter in ADAPTERS:
+            self.picker.addItem(adapter.label, adapter.identifier)
+        self.picker.setCurrentIndex(max(0, self.picker.findData(self.client_id)))
+        self.picker.currentIndexChanged.connect(self.choose_client)
+        toolbar.addWidget(self.picker)
+        toolbar.addStretch(1)
+        self.new_button = action(self.root, "plus", "New Chat", self.new_chat)
+        toolbar.addWidget(self.new_button)
+        field.addLayout(toolbar)
+        rule = QtWidgets.QFrame()
+        rule.setFixedHeight(1)
+        themes.set_style(rule, "background:@journal_border; border:none;")
+        field.addWidget(rule)
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        themes.set_style(self.scroll, "QScrollArea { background:transparent; border:none; } QScrollArea > QWidget > QWidget#chatContent { background:transparent; }")
+        self.content = QtWidgets.QWidget()
+        self.content.setObjectName("chatContent")
+        self.list = QtWidgets.QVBoxLayout(self.content)
+        self.list.setContentsMargins(14, 12, 14, 12)
+        self.list.setSpacing(14)
+        self.list.addStretch(1)
+        self.scroll.setWidget(self.content)
+        self.scroll.viewport().setAutoFillBackground(False)
+        self.content.setAutoFillBackground(False)
+        field.addWidget(self.scroll, 1)
+        self.empty = self.build_empty_state()
+        self.list.insertWidget(0, self.empty)
+        outer.addWidget(self.field, 1)
+        # The message box sits inside the chat field, below the conversation, and grows with its lines.
+        self.composer = QtWidgets.QFrame()
+        self.composer.setObjectName("chatComposer")
+        themes.set_style(self.composer, COMPOSER_STYLE)
+        composer = QtWidgets.QHBoxLayout(self.composer)
+        composer.setContentsMargins(10, 6, 6, 6)
+        composer.setSpacing(8)
+        self.input = ChatInput()
+        self.input.submitted.connect(self.send)
+        self.input.focus_changed = self.composer_focus
+        composer.addWidget(self.input, 1, Qt.AlignVCenter)
+        self.send_button = action(self.root, "send", "Send", self.send_or_stop)
+        self.send_button.setFocusPolicy(Qt.StrongFocus)
+        composer.addWidget(self.send_button, 0, Qt.AlignBottom)
+        holder = QtWidgets.QVBoxLayout()
+        holder.setContentsMargins(10, 4, 10, 10)
+        holder.addWidget(self.composer)
+        field.addLayout(holder)
+        self.following = True
+        self.scroll.verticalScrollBar().valueChanged.connect(self.track_follow)
+        self.scroll.verticalScrollBar().rangeChanged.connect(self.keep_following)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setInterval(50)
+        self.timer.timeout.connect(self.tick)
+        self.set_running(False)
+        self.rerender()
+
+    def composer_focus(self, focused):
+        self.composer.setProperty("focused", focused)
+        self.composer.style().unpolish(self.composer)
+        self.composer.style().polish(self.composer)
+
+    def build_empty_state(self):
+        empty = QtWidgets.QWidget()
+        empty.setObjectName("chatEmpty")
+        empty.setStyleSheet("QWidget#chatEmpty { background:transparent; }")
+        layout = QtWidgets.QVBoxLayout(empty)
+        layout.setContentsMargins(0, 24, 0, 0)
+        layout.setSpacing(12)
+        self.empty_label = QtWidgets.QLabel()
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        self.empty_label.setWordWrap(True)
+        themes.set_style(self.empty_label, "color:@muted_text; background:transparent;")
+        self.empty_label.setTextFormat(Qt.RichText)
+        self.empty_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.empty_label.setOpenExternalLinks(False)
+        self.empty_label.linkActivated.connect(self.open_link)
+        layout.addWidget(self.empty_label)
+        grid = QtWidgets.QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        self.suggestions = []
+        for index, suggestion in enumerate(SUGGESTIONS):
+            label, prompt, changes = suggestion
+            chip = QtWidgets.QToolButton()
+            chip.setText(label)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setToolTip(prompt + ("\n\nChanges the scene: asks before it starts." if changes else "\n\nRead-only: the scene is not changed."))
+            chip.setAccessibleName(label)
+            chip.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            themes.set_style(chip, CHIP_STYLE.replace("%PADDING%", "12px"))
+            chip.clicked.connect(lambda checked=False, value=suggestion: self.use_suggestion(value))
+            grid.addWidget(chip, index // 2, index % 2)
+            self.suggestions.append(chip)
+        row = QtWidgets.QHBoxLayout()
+        row.addStretch(1)
+        row.addLayout(grid, 4)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.confirm = self.build_confirm()
+        layout.addWidget(self.confirm)
+        self.update_empty_text()
+        return empty
+
+    def build_confirm(self):
+        """Inline question for a suggestion that changes the scene: what changes, then Yes or Cancel."""
+        card = QtWidgets.QFrame()
+        card.setObjectName("chatConfirm")
+        themes.set_style(card, CONFIRM_STYLE)
+        layout = QtWidgets.QVBoxLayout(card)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(8)
+        self.confirm_title = QtWidgets.QLabel()
+        self.confirm_title.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.confirm_title)
+        self.confirm_text = QtWidgets.QLabel()
+        self.confirm_text.setTextFormat(Qt.PlainText)
+        self.confirm_text.setWordWrap(True)
+        layout.addWidget(self.confirm_text)
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addStretch(1)
+        self.confirm_no = action(self.root, "close", "Cancel", self.cancel_suggestion)
+        self.confirm_yes = action(self.root, "check", "Yes, Change the Scene", self.accept_suggestion)
+        buttons.addWidget(self.confirm_no)
+        buttons.addWidget(self.confirm_yes)
+        layout.addLayout(buttons)
+        self.pending_suggestion = None
+        card.hide()
+        return card
+
+    def update_empty_text(self):
+        label = adapter_for(self.client_id).label
+        themes.set_label(self.empty_label, link_text("Ask {} to work in this 3ds Max scene. It uses the Max Ultra MCP tools you connected in AI Client Setup.".format(label)))
+
+    def open_link(self, address):
+        if address == SETUP_LINK:
+            self.open_setup()
+        elif QtCore.QUrl(address).scheme().lower() in ("http", "https"):
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(address))
+
+    def open_setup(self):
+        """Open AI Client Setup on the page that holds the selected agent: local models for OpenCode, cloud agents otherwise."""
+        show = getattr(self.client, "show_onboarding", None)
+        if show is None:
+            return
+        show()
+        dialog = getattr(self.client, "dialogs", {}).get("onboarding")
+        wanted = "local" if self.client_id == "opencode" else "cloud"
+        if dialog is not None and getattr(dialog, "mode", wanted) != wanted and hasattr(dialog, "toggle_mode"):
+            dialog.toggle_mode()
+
+    def use_suggestion(self, suggestion):
+        label, prompt, changes = suggestion
+        if self.run is not None and self.current is not None:
+            return
+        if not changes:
+            self.input.setPlainText(prompt)
+            self.send()
+            return
+        self.pending_suggestion = suggestion
+        self.confirm_title.setText(label + "?")
+        self.confirm_text.setText("This changes the open scene. " + changes + " Save the scene first if you want a way back. The agent reports what it changed.")
+        self.confirm.show()
+        self.confirm_yes.setFocus()
+
+    def cancel_suggestion(self):
+        self.pending_suggestion = None
+        self.confirm.hide()
+
+    def accept_suggestion(self):
+        suggestion, self.pending_suggestion = self.pending_suggestion, None
+        self.confirm.hide()
+        if suggestion is not None:
+            self.input.setPlainText(suggestion[1])
+            self.send()
+
+    def choose_client(self, index):
+        identifier = self.picker.itemData(index)
+        if not identifier or identifier == self.client_id:
+            return
+        self.client_id = identifier
+        save = getattr(self.client, "save_setting", None)
+        if save:
+            save("chat", {"client": identifier})
+        if self.session:
+            # A session belongs to one agent; the next message starts a fresh one there.
+            self.session = ""
+            self.add_divider("New conversation with " + adapter_for(identifier).label)
+        self.update_empty_text()
+
+    def track_follow(self, value):
+        bar = self.scroll.verticalScrollBar()
+        self.following = value >= bar.maximum() - 8
+
+    def keep_following(self, minimum, maximum):
+        if self.following:
+            self.scroll.verticalScrollBar().setValue(maximum)
+
+    def append(self, widget):
+        self.empty.hide()
+        self.list.insertWidget(self.list.count() - 1, widget)
+        self.messages.append(widget)
+
+    def add_divider(self, text):
+        label = QtWidgets.QLabel(text)
+        label.setAlignment(Qt.AlignCenter)
+        themes.set_style(label, "color:@muted_text; background:transparent;")
+        self.append(label)
+
+    def send_or_stop(self):
+        if self.run is not None and not self.run.finished and self.current is not None:
+            self.stop()
+        else:
+            self.send()
+
+    def send(self):
+        text = self.input.toPlainText().strip()
+        if not text or (self.run is not None and self.current is not None):
+            return
+        self.input.clear()
+        self.following = True
+        user = UserMessage(text)
+        self.append(user)
+        user.set_limits(self.scroll.viewport().width() - 28, self.points)
+        adapter_class = adapter_for(self.client_id)
+        message = AssistantMessage(self.root, adapter_class.label, on_link=self.open_link)
+        self.append(message)
+        message.render(self.points, True)
+        executable = find_executable(adapter_class)
+        if executable is None:
+            message.add_banner("{0} was not found on this computer. Install it from {1}, sign in, then connect it in AI Client Setup.".format(adapter_class.label, adapter_class.install_url), "error")
+            return
+        state = self.client.client_state(self.client_id) if hasattr(self.client, "client_state") else "configured"
+        if state not in ("configured", "unknown", "checking"):
+            message.add_banner("Max Ultra MCP is not connected to {} yet. Open AI Client Setup at the top of the panel and connect it, otherwise the agent cannot reach 3ds Max.".format(adapter_class.label), "warning")
+        adapter = adapter_class()
+        system = SYSTEM_PROMPT.format(year=self.max_year(), pid=os.getpid())
+        if self.run is not None:
+            self.run.stop()
+        try:
+            self.run = AgentRun(adapter, executable, text, self.session, system, Path(getattr(self.client, "state_directory", self.root)) / "chat")
+        except Exception as error:
+            message.add_banner("Could not start {}: {}".format(adapter_class.label, error), "error")
+            self.run = None
+            return
+        self.log("info", "Chat message sent to " + adapter_class.label)
+        self.current = message
+        message.set_running(True)
+        self.set_running(True)
+        self.timer.start()
+
+    def max_year(self):
+        match = re.match(r"max-(\d{4})-", str(getattr(self.client, "instance_id", "")))
+        return match.group(1) if match else ""
+
+    def log(self, category, text):
+        log = getattr(self.client, "log", None)
+        if log:
+            log(category, text)
+
+    def stop(self):
+        if self.run is not None:
+            self.run.stop()
+
+    def new_chat(self):
+        self.stop()
+        self.run = None
+        self.current = None
+        self.session = ""
+        for widget in self.messages:
+            self.list.removeWidget(widget)
+            widget.deleteLater()
+        self.messages = []
+        self.empty.show()
+        self.set_running(False)
+        self.input.setFocus()
+
+    def set_running(self, running):
+        stop = running
+        self.send_button.setText("Stop" if stop else "Send")
+        self.send_button.setToolTip("Stop the agent" if stop else "Send (Enter)")
+        self.send_button.setAccessibleName(self.send_button.text())
+        self.send_button.setIcon(QtGui.QIcon(str(self.root / "assets/icons" / (("square" if stop else "send") + ".svg"))))
+        themes.set_style(self.send_button, DESTRUCTIVE_STYLE if stop else "")
+        self.picker.setEnabled(not running)
+
+    def tick(self):
+        run, message = self.run, self.current
+        if run is None:
+            self.timer.stop()
+            return
+        for event in run.poll():
+            kind = event["kind"]
+            if message is None:
+                continue
+            if kind == "session":
+                self.session = event["id"] or self.session
+            elif kind == "text":
+                message.add_text(event["text"])
+                message.set_running(True, "Writing...")
+            elif kind == "thinking":
+                message.set_running(True, "Thinking...")
+            elif kind == "tool":
+                message.add_tool(event["id"], event["name"], event["detail"])
+                message.set_running(True, "Working in 3ds Max...")
+            elif kind == "tool_done":
+                message.finish_tool(event["id"], event["ok"], event.get("detail", ""))
+            elif kind == "notice":
+                message.add_banner(event["text"], "warning")
+            elif kind == "done":
+                message.render(self.points)
+                message.finish(event["ok"])
+                if event.get("stopped"):
+                    message.add_note("Stopped.")
+                elif not event["ok"]:
+                    message.add_banner(event.get("error") or "The agent stopped with an error.", "error")
+                    self.log("error", "Chat: " + (event.get("error") or "agent error"))
+                self.session = run.adapter.session or self.session
+                self.current = message = None
+                self.set_running(False)
+        if self.current is not None:
+            self.current.render(self.points)
+            for spinner in self.current.findChildren(Spinner):
+                if spinner.isVisible():
+                    spinner.advance()
+        if run.finished and self.current is None:
+            self.run = None
+            self.timer.stop()
+
+    def set_controls(self, button_size, glyph, tiny, large, extra_large):
+        """Follow the panel's size tier: the same button heights, icons and scrollbars as the rest of the window."""
+        for button in (self.new_button, self.send_button):
+            button.setProperty("ultraCompact", tiny)
+            button.setProperty("largeControls", large)
+            button.setProperty("extraLargeControls", extra_large)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.setMinimumHeight(button_size)
+            button.setMaximumHeight(24 if tiny else 16777215)
+            button.setIconSize(QtCore.QSize(glyph, glyph))
+            button.setToolButtonStyle(Qt.ToolButtonIconOnly if tiny else Qt.ToolButtonTextBesideIcon)
+        for control in (self.picker, self.scroll.verticalScrollBar()):
+            control.setProperty("largeControls", large)
+            control.setProperty("extraLargeControls", extra_large)
+            control.setProperty("scrollDensity", "tiny" if tiny else "normal")
+            control.style().unpolish(control)
+            control.style().polish(control)
+        margin = 6 if tiny else 18 if extra_large else 14
+        self.list.setContentsMargins(margin, margin - 2, margin, margin - 2)
+
+    def set_points(self, points):
+        if points == self.points:
+            return
+        self.points = points
+        self.rerender()
+
+    def rerender(self):
+        set_font(self.input, INPUT_STYLE, self.points)
+        set_font(self.empty_label, "QLabel { color:@muted_text; background:transparent; }", self.points)
+        for chip in self.suggestions:
+            set_font(chip, CHIP_STYLE.replace("%PADDING%", "12px"), self.points)
+        set_font(self.confirm_title, "QLabel { background:transparent; color:@text; font-weight:600; }", self.points)
+        set_font(self.confirm_text, "QLabel { background:transparent; color:@text; }", self.points)
+        width = self.scroll.viewport().width() - 28
+        for widget in self.messages:
+            if isinstance(widget, AssistantMessage):
+                widget.render(self.points, True)
+            elif isinstance(widget, UserMessage):
+                widget.set_limits(width, self.points)
+        self.input.fit_height()
+
+    def apply_theme(self):
+        for widget in self.findChildren(CodeHighlighter):
+            widget.refresh_formats()
+        self.rerender()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = self.scroll.viewport().width() - 28
+        for widget in self.messages:
+            if isinstance(widget, UserMessage):
+                widget.set_limits(width, self.points)
+
+    def dispose(self):
+        self.timer.stop()
+        self.stop()
