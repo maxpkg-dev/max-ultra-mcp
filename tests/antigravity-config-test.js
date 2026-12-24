@@ -79,6 +79,19 @@ try {
   assert.equal(fs.readFileSync(configPath + ".max-ultra.lock", "utf8"), "busy");
   fs.unlinkSync(configPath + ".max-ultra.lock");
   assert.equal(fs.readdirSync(path.dirname(configPath)).filter(name => name.endsWith(".tmp") || name.endsWith(".lock")).length, 0);
+  // T3 Code entries carry no environment block, so the profile and port travel as server arguments.
+  assert.deepEqual(intendedEntry({ ...options, profile: "core", style: "args" }), { command: path.resolve(nodePath), args: [path.resolve(serverPath), "--stdio", "--profile", "core"] });
+  assert.deepEqual(intendedEntry({ ...options, profile: "core", port: 47700, style: "args" }).args.slice(2), ["--profile", "core", "--port", "47700"]);
+  assert.throws(() => intendedEntry({ ...options, style: "yaml" }), { code: "INVALID_OPTIONS" });
+  const t3Path = path.join(root, "Example User", ".t3", "userdata", "settings.json");
+  fs.mkdirSync(path.dirname(t3Path), { recursive: true });
+  fs.writeFileSync(t3Path, '{"theme":"dark","mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@latest"]}}}');
+  outcome = installConfiguration({ ...options, configPath: t3Path, profile: "core", style: "args" });
+  assert.equal(outcome.ok, true);
+  const t3Saved = JSON.parse(fs.readFileSync(t3Path, "utf8"));
+  assert.deepEqual(t3Saved.mcpServers.playwright, { command: "npx", args: ["@playwright/mcp@latest"] });
+  assert.equal(t3Saved.mcpServers["max-ultra-mcp"].env, undefined);
+  assert.deepEqual(t3Saved.mcpServers["max-ultra-mcp"].args.slice(1), ["--stdio", "--profile", "core"]);
   console.log("Antigravity atomic setup passed: preservation, backups, idempotency, conflicts, concurrency, recovery and BOM.");
 } finally {
   assert(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep));

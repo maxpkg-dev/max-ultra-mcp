@@ -67,12 +67,20 @@ function parseDocument(source) {
   return { parsed, root: value() };
 }
 
-function intendedEntry({ nodePath, serverPath, profile = "archviz", port = 47635 }) {
+// style "env" (Antigravity) passes the profile and port as environment variables; style "args" (T3 Code, whose
+// MCP entries document no environment block) passes them as server arguments.
+function intendedEntry({ nodePath, serverPath, profile = "archviz", port = 47635, style = "env" }) {
   if (!path.isAbsolute(nodePath || "") || !path.isAbsolute(serverPath || "") ||
       !["core", "archviz", "full"].includes(profile) || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw failure("INVALID_OPTIONS", "The runtime paths, profile, or port are invalid.");
   }
   if (!fs.statSync(nodePath).isFile() || !fs.statSync(serverPath).isFile()) throw failure("RUNTIME_MISSING", "The runtime is unavailable.");
+  if (style === "args") {
+    const args = [path.resolve(serverPath), "--stdio", "--profile", profile];
+    if (port !== 47635) args.push("--port", String(port));
+    return { command: path.resolve(nodePath), args };
+  }
+  if (style !== "env") throw failure("INVALID_OPTIONS", "The settings style is invalid.");
   const env = { MAX_ULTRA_MCP_TOOL_PROFILE: profile };
   if (port !== 47635) env.MAX_ULTRA_MCP_PORT = String(port);
   return { command: path.resolve(nodePath), args: [path.resolve(serverPath), "--stdio"], env };
@@ -186,7 +194,7 @@ function installConfiguration(options, hooks = {}) {
     }
     return { ok: false, changed: committed && !restored, restored, backupPath,
       error: { code: error.code || "INSTALL_FAILED", message: ["INVALID_CONFIG", "AMBIGUOUS_CONFIG", "INVALID_OPTIONS", "RUNTIME_MISSING", "ENTRY_CONFLICT", "UNSAFE_CONFIG", "VERIFY_FAILED", "BACKUP_FAILED", "CONFIG_CHANGED"].includes(error.code)
-        ? error.message : "Could not update Antigravity settings. Check file access, close other setup operations, and retry." } };
+        ? error.message : "Could not update the client settings. Check file access, close other setup operations, and retry." } };
   } finally {
     if (temporaryPath) { try { fs.unlinkSync(temporaryPath); } catch { } }
     if (lockDescriptor !== undefined) { fs.closeSync(lockDescriptor); try { fs.unlinkSync(lockPath); } catch { } }
@@ -197,7 +205,7 @@ module.exports = { installConfiguration, updateText, intendedEntry };
 if (require.main === module) {
   const flags = {};
   for (let index = 2; index < process.argv.length; index += 2) flags[process.argv[index]] = process.argv[index + 1];
-  const outcome = installConfiguration({ configPath: flags["--config"], nodePath: flags["--node"], serverPath: flags["--server"], profile: flags["--profile"], port: Number(flags["--port"]) });
+  const outcome = installConfiguration({ configPath: flags["--config"], nodePath: flags["--node"], serverPath: flags["--server"], profile: flags["--profile"], port: Number(flags["--port"]), style: flags["--style"] || "env" });
   process.stdout.write(JSON.stringify(outcome) + "\n");
   process.exitCode = outcome.ok ? 0 : 1;
 }

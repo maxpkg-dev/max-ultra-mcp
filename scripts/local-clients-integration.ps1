@@ -1,0 +1,144 @@
+# Status and one-click setup for the clients on the Use Local Models page: OpenCode (through its CLI) and T3 Code (through its settings file).
+# Copyright (c) 2026 Lukianenko Vasyl
+# Project website: https://3dground.net
+# Developed by Lukianenko Vasyl
+
+# Local models handle a short tool list far better than a long one, so these clients get the core profile.
+$localClientProfile = 'core'
+
+function New-LocalClientStatus([string]$State, [string]$Detail, [string]$InstallUrl, [string]$Instructions) {
+    return [ordered]@{
+        state = $State; detail = $Detail; configured = ($State -in @('configured', 'restart_required')).ToString().ToLowerInvariant()
+        desktopState = if ($State -eq 'desktop_missing') { 'missing' } else { 'installed' }
+        desktopInstallUrl = $InstallUrl; desktopInstructions = $Instructions; commandPath = ''; configPath = ''
+    }
+}
+
+function Get-LocalServerArguments([string]$ServerPath, [int]$Port) {
+    $arguments = @([IO.Path]::GetFullPath($ServerPath), '--stdio', '--profile', $localClientProfile)
+    if ($Port -ne 47635) { $arguments += @('--port', [string]$Port) }
+    return , $arguments
+}
+
+$openCodeInstallUrl = 'https://opencode.ai/download'
+$openCodeInstructions = 'Install OpenCode from opencode.ai, then refresh status and click Connect to OpenCode. For a local model, start Ollama or LM Studio first: OpenCode finds them on this computer by itself. Pick the model in OpenCode with /models.'
+
+function Get-OpenCodeStatus([DateTime]$DeadlineUtc) {
+    $commandPath = Resolve-ClientCommandPath 'opencode' 'opencode'
+    if (-not $commandPath) {
+        return New-LocalClientStatus 'desktop_missing' 'OpenCode was not found. Install it, then refresh status.' $openCodeInstallUrl $openCodeInstructions
+    }
+    $listProbe = Invoke-ExternalCommand $commandPath @('mcp', 'list') $DeadlineUtc $clientCommandTimeoutMilliseconds
+    if ($listProbe.TimedOut -or $listProbe.InvocationFailed -or $listProbe.ExitCode -ne 0) {
+        $status = New-LocalClientStatus 'check_failed' 'OpenCode did not list its MCP servers. Run "opencode mcp list" in a terminal, then refresh status.' $openCodeInstallUrl $openCodeInstructions
+        $status.commandPath = $commandPath
+        return $status
+    }
+    $line = @([string]$listProbe.Output -split "`r?`n" | Where-Object { $_ -match '(?i)(^|[\s\u2713\u2717*-])max-ultra-mcp(\s|$)' } | Select-Object -First 1)
+    if ($line.Count -eq 0) {
+        $status = New-LocalClientStatus 'not_configured' 'Installed. Click Connect to OpenCode.' $openCodeInstallUrl $openCodeInstructions
+    }
+    elseif (Test-StdioHostRestartRequired 'opencode') {
+        $status = New-LocalClientStatus 'restart_required' 'Connected, but OpenCode still runs the previous Max Ultra MCP server. Restart OpenCode.' $openCodeInstallUrl $openCodeInstructions
+    }
+    else {
+        $reported = ([string]$line[0]).Trim()
+        $detail = if ($reported -match '(?i)connected') { 'OpenCode lists the server as connected.' } else { 'Registered in OpenCode. It reports: ' + $reported }
+        $status = New-LocalClientStatus 'configured' $detail $openCodeInstallUrl $openCodeInstructions
+    }
+    $status.commandPath = $commandPath
+    return $status
+}
+
+function Install-OpenCodeClient($Status, [string]$NodePath, [DateTime]$DeadlineUtc) {
+    if ([string]::IsNullOrWhiteSpace($NodePath) -or -not (Test-Path -LiteralPath $serverPath -PathType Leaf)) { $Status.state = 'runtime_missing'; $Status.configured = 'false'; $Status.detail = 'The Max Ultra MCP runtime is unavailable. Refresh status.'; return $Status }
+    $arguments = @('mcp', 'add', $serverName, '--global', '--', [IO.Path]::GetFullPath($NodePath)) + (Get-LocalServerArguments $serverPath $Port)
+    $install = Invoke-ExternalCommand $Status.commandPath $arguments $DeadlineUtc $clientCommandTimeoutMilliseconds
+    $refreshed = Get-OpenCodeStatus $DeadlineUtc
+    if ($refreshed.state -in @('configured', 'restart_required')) {
+        if ($refreshed.state -eq 'configured') { $refreshed.detail = 'Connected. Start a chat in OpenCode and run the Test prompt. ' + $refreshed.detail }
+        return $refreshed
+    }
+    $reason = if ($install.TimedOut) { 'timed out' } elseif ($install.InvocationFailed) { 'could not start' } else { 'exited with code ' + $install.ExitCode }
+    $refreshed.state = 'install_failed'
+    $refreshed.configured = 'false'
+    $refreshed.detail = 'OpenCode "mcp add" ' + $reason + '. Add the server by hand with the values on the Manual setup tab, then refresh status.'
+    return $refreshed
+}
+
+$t3CodeInstallUrl = 'https://t3.codes/download'
+$t3CodeInstructions = 'T3 Code passes its MCP servers to the agents it runs (Claude Code, Codex, OpenCode and ACP agents). For a local model, choose OpenCode in T3 Code and pick an Ollama or LM Studio model there. Start a new agent session after connecting.'
+
+function Get-T3CodeSettingsPath([string]$UserProfilePath = $env:USERPROFILE) {
+    if ([string]::IsNullOrWhiteSpace($UserProfilePath)) { return '' }
+    return Join-Path $UserProfilePath '.t3\userdata\settings.json'
+}
+
+function Test-T3CodeInstalled([string]$UserProfilePath = $env:USERPROFILE, [string]$LocalAppDataPath = $env:LOCALAPPDATA) {
+    if (Resolve-ClientCommandPath 't3code' 't3') { return $true }
+    if ($UserProfilePath -and (Test-Path -LiteralPath (Join-Path $UserProfilePath '.t3') -PathType Container)) { return $true }
+    if ($LocalAppDataPath) {
+        foreach ($candidate in @('Programs\T3 Code\T3 Code.exe', 'Programs\t3code\T3 Code.exe')) {
+            if (Test-Path -LiteralPath (Join-Path $LocalAppDataPath $candidate) -PathType Leaf) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-T3CodeStatus([string]$NodePath, [string]$UserProfilePath = $env:USERPROFILE, [string]$LocalAppDataPath = $env:LOCALAPPDATA) {
+    $configPath = Get-T3CodeSettingsPath $UserProfilePath
+    if (-not (Test-T3CodeInstalled $UserProfilePath $LocalAppDataPath)) {
+        return New-LocalClientStatus 'desktop_missing' 'T3 Code was not found. Install it and open it once, then refresh status.' $t3CodeInstallUrl $t3CodeInstructions
+    }
+    $status = New-LocalClientStatus 'not_configured' 'Installed. Click Connect to T3 Code.' $t3CodeInstallUrl $t3CodeInstructions
+    $status.configPath = $configPath
+    try {
+        if (-not $configPath -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return $status }
+        if ((Get-Item -LiteralPath $configPath).Length -gt 1048576) { throw 'Settings are too large.' }
+        $raw = [IO.File]::ReadAllText($configPath)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $status }
+        $config = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($config -isnot [PSCustomObject]) { throw 'Invalid settings object.' }
+        $servers = Get-AntigravityProperty $config 'mcpServers'
+        $entry = Get-AntigravityProperty $servers 'max-ultra-mcp'
+        if ($null -eq $entry) { return $status }
+        $status.detail = 'Saved settings need updating. Click Connect to T3 Code.'
+        if ((Get-AntigravityProperty $entry 'enabled' $true) -eq $false) { $status.detail = 'The server is turned off in T3 Code Settings > Tools. Turn it on and refresh.'; return $status }
+        $command = [string](Get-AntigravityProperty $entry 'command' '')
+        $actual = @(Get-AntigravityProperty $entry 'args' @() | ForEach-Object { [string]$_ })
+        $expected = Get-LocalServerArguments $serverPath $Port
+        if (-not $NodePath -or -not [IO.Path]::IsPathRooted($command) -or [IO.Path]::GetFullPath($command) -ine [IO.Path]::GetFullPath($NodePath)) { return $status }
+        if ($actual.Count -ne $expected.Count -or [IO.Path]::GetFullPath($actual[0]) -ine $expected[0]) { return $status }
+        for ($index = 1; $index -lt $expected.Count; $index++) { if ($actual[$index] -cne $expected[$index]) { return $status } }
+        if (Test-StdioHostRestartRequired 't3code') {
+            $status.state = 'restart_required'; $status.configured = 'true'
+            $status.detail = 'Settings match, but a T3 Code agent still runs the previous Max Ultra MCP server. Start a new agent session.'
+            return $status
+        }
+        $status.state = 'configured'; $status.configured = 'true'
+        $status.detail = 'Settings match. Start a new agent session in T3 Code and run the Test prompt. Connection not verified.'
+    }
+    catch {
+        $status.state = 'check_failed'
+        $status.detail = 'Could not read valid T3 Code settings. Review ' + $configPath + ' and refresh status.'
+    }
+    return $status
+}
+
+function Install-T3CodeClient($Status, [string]$NodePath, [DateTime]$DeadlineUtc) {
+    if ([string]::IsNullOrWhiteSpace($NodePath) -or -not (Test-Path -LiteralPath $serverPath -PathType Leaf)) { $Status.state = 'runtime_missing'; $Status.configured = 'false'; $Status.detail = 'The Max Ultra MCP runtime is unavailable. Refresh status.'; return $Status }
+    $configHelper = Join-Path $projectRoot 'core\antigravity-config.js'
+    $install = Invoke-ExternalCommand $NodePath @($configHelper, '--config', $Status.configPath, '--node', $NodePath, '--server', $serverPath, '--profile', $localClientProfile, '--port', [string]$Port, '--style', 'args') $DeadlineUtc 20000
+    $outcome = $null
+    try { $outcome = ([string]$install.Output).Trim() | ConvertFrom-Json -ErrorAction Stop } catch { }
+    $refreshed = Get-T3CodeStatus $NodePath
+    if ($null -ne $outcome -and (Get-AntigravityProperty $outcome 'ok' $false) -eq $true -and $refreshed.state -in @('configured', 'restart_required')) {
+        $backup = [string](Get-AntigravityProperty $outcome 'backupPath' '')
+        if ($backup) { $refreshed.detail += ' Previous settings were backed up to ' + $backup + '.' }
+        return $refreshed
+    }
+    $refreshed.state = 'install_failed'
+    $refreshed.configured = 'false'
+    $refreshed.detail = [string](Get-AntigravityProperty (Get-AntigravityProperty $outcome 'error') 'message' 'Could not save T3 Code settings. Refresh status and retry.')
+    return $refreshed
+}

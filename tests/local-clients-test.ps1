@@ -1,0 +1,94 @@
+# Verifies the Use Local Models setup: OpenCode through a stand-in CLI and T3 Code through its settings file, in an isolated user profile.
+# Copyright (c) 2026 Lukianenko Vasyl
+# Project website: https://3dground.net
+# Developed by Lukianenko Vasyl
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+function Assert-Local([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+$helper = Join-Path $repositoryRoot 'scripts\agent-integration.ps1'
+$powershellPath = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('max-ultra-local-clients-' + [Guid]::NewGuid().ToString('N'))
+$profileRoot = Join-Path $fixtureRoot 'Example User'
+$binRoot = Join-Path $fixtureRoot 'bin'
+
+function Read-Section([string]$Path, [string]$Section) {
+    $values = @{}
+    $current = ''
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        if ($line -match '^\[(.+)\]$') { $current = $Matches[1]; continue }
+        if ($current -eq $Section -and $line -match '^([^=]+)=(.*)$') { $values[$Matches[1]] = $Matches[2] }
+    }
+    return $values
+}
+
+function Invoke-Helper([string[]]$Arguments) {
+    $resultPath = Join-Path $fixtureRoot ('result-' + [Guid]::NewGuid().ToString('N') + '.ini')
+    $saved = @{ USERPROFILE = $env:USERPROFILE; APPDATA = $env:APPDATA; LOCALAPPDATA = $env:LOCALAPPDATA; PATH = $env:PATH }
+    try {
+        $env:USERPROFILE = $profileRoot
+        $env:APPDATA = Join-Path $profileRoot 'AppData\Roaming'
+        $env:LOCALAPPDATA = Join-Path $profileRoot 'AppData\Local'
+        $env:PATH = $binRoot + ';' + $env:PATH
+        & $powershellPath -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $helper -ResultPath $resultPath @Arguments | Out-Null
+        Assert-Local ($LASTEXITCODE -eq 0) "Helper failed for $($Arguments -join ' ')."
+    }
+    finally { foreach ($key in $saved.Keys) { Set-Item -Path ('env:' + $key) -Value $saved[$key] } }
+    return $resultPath
+}
+
+try {
+    foreach ($folder in @($binRoot, (Join-Path $profileRoot 'AppData\Roaming'), (Join-Path $profileRoot 'AppData\Local'))) { [void][IO.Directory]::CreateDirectory($folder) }
+    # Stand-in for the OpenCode CLI: "mcp add" records its arguments, "mcp list" reports the saved server.
+    $registered = Join-Path $binRoot 'registered.txt'
+    [IO.File]::WriteAllText((Join-Path $binRoot 'opencode.cmd'), (@(
+        '@echo off',
+        'if not "%~1"=="mcp" exit /b 2',
+        'if "%~2"=="add" goto add',
+        'if not "%~2"=="list" exit /b 2',
+        'if exist "%~dp0registered.txt" (echo   max-ultra-mcp  connected) else (echo No MCP servers configured)',
+        'exit /b 0',
+        ':add',
+        'echo %*> "%~dp0registered.txt"',
+        'exit /b 0'
+    ) -join "`r`n"))
+
+    $status = Invoke-Helper @('-Action', 'Status')
+    $openCode = Read-Section $status 'opencode'
+    $t3Code = Read-Section $status 't3code'
+    Assert-Local ($openCode.state -eq 'not_configured') "OpenCode state before setup: $($openCode.state)"
+    Assert-Local ($t3Code.state -eq 'desktop_missing') "T3 Code without its folder: $($t3Code.state)"
+
+    $install = Invoke-Helper @('-Action', 'Install', '-InstallOpenCode')
+    $openCode = Read-Section $install 'opencode'
+    Assert-Local ($openCode.state -eq 'configured') "OpenCode after Connect: $($openCode.state) $($openCode.detail)"
+    $recorded = [IO.File]::ReadAllText($registered)
+    Assert-Local ($recorded -match '^mcp add max-ultra-mcp --global -- ') "OpenCode registration command: $recorded"
+    Assert-Local ($recorded -match 'core\\server\.js"? --stdio --profile core\s*$') "OpenCode server arguments: $recorded"
+
+    $settingsPath = Join-Path $profileRoot '.t3\userdata\settings.json'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $settingsPath))
+    [IO.File]::WriteAllText($settingsPath, '{"theme":"dark","mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@latest"]}}}')
+    $t3Code = Read-Section (Invoke-Helper @('-Action', 'Status')) 't3code'
+    Assert-Local ($t3Code.state -eq 'not_configured') "T3 Code before Connect: $($t3Code.state)"
+    $t3Code = Read-Section (Invoke-Helper @('-Action', 'Install', '-InstallT3Code')) 't3code'
+    Assert-Local ($t3Code.state -eq 'configured') "T3 Code after Connect: $($t3Code.state) $($t3Code.detail)"
+    $saved = [IO.File]::ReadAllText($settingsPath) | ConvertFrom-Json
+    Assert-Local ($saved.theme -eq 'dark' -and $null -ne $saved.mcpServers.playwright) 'T3 Code settings lost other values.'
+    Assert-Local ((@($saved.mcpServers.'max-ultra-mcp'.args) -join ' ') -match '--stdio --profile core$') 'T3 Code entry arguments are wrong.'
+    Assert-Local (@(Get-ChildItem -LiteralPath (Split-Path -Parent $settingsPath) -Filter '*.bak').Count -eq 1) 'T3 Code settings backup is missing.'
+
+    $saved.mcpServers.'max-ultra-mcp' | Add-Member -NotePropertyName enabled -NotePropertyValue $false
+    [IO.File]::WriteAllText($settingsPath, ($saved | ConvertTo-Json -Depth 8))
+    $t3Code = Read-Section (Invoke-Helper @('-Action', 'Status')) 't3code'
+    Assert-Local ($t3Code.state -eq 'not_configured' -and $t3Code.detail -match 'turned off') "A turned-off T3 Code server counted as ready: $($t3Code.state)"
+
+    [IO.File]::WriteAllText($settingsPath, '{ not json')
+    $t3Code = Read-Section (Invoke-Helper @('-Action', 'Status')) 't3code'
+    Assert-Local ($t3Code.state -eq 'check_failed') "Broken T3 Code settings were not reported: $($t3Code.state)"
+    Write-Output 'Local client setup tests passed: OpenCode CLI registration, T3 Code settings with backup, turned-off and broken settings (isolated profile).'
+}
+finally {
+    Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+}

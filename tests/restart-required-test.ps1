@@ -51,6 +51,14 @@ try {
     $result = Test-Clients @($codexApp, $codexCli, (New-Process 102 101 'node.exe' $new $stdio), $claudeApp, $shell, (New-Process 202 201 'node.exe' $new $stdio))
     Assert-Restart ($result -eq 'openai=False claudeCode=False') "Current servers asked for a restart: $result"
 
+    # Local-model clients are told apart from Codex and Claude Code.
+    $openCodeCli = New-Process 600 4 'opencode.exe' $old.AddMinutes(-5)
+    $t3App = New-Process 700 4 'T3 Code.exe' $old.AddMinutes(-5)
+    $script:syntheticProcesses = @($openCodeCli, (New-Process 601 600 'node.exe' $old $stdio), $t3App, (New-Process 701 700 'node.exe' $new $stdio))
+    $script:outdatedStdioHostOwners = $null
+    $result = "openai=$(Test-StdioHostRestartRequired 'openai') opencode=$(Test-StdioHostRestartRequired 'opencode') t3code=$(Test-StdioHostRestartRequired 't3code')"
+    Assert-Restart ($result -eq 'openai=False opencode=True t3code=False') "Outdated OpenCode server marked the wrong clients: $result"
+
     # The Max-owned daemon is not a client's stdio server.
     $result = Test-Clients @((New-Process 300 4 '3dsmax.exe' $old.AddMinutes(-5)), (New-Process 301 300 'node.exe' $old $daemon))
     Assert-Restart ($result -eq 'openai=False claudeCode=False') "The Max daemon asked a client to restart: $result"

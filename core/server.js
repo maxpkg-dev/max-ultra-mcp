@@ -7,6 +7,12 @@
 
 "use strict";
 
+// Clients whose MCP settings carry no environment block (T3 Code) pass the profile and port as arguments instead.
+for (const [flag, variable, valid] of [["--profile", "MAX_ULTRA_MCP_TOOL_PROFILE", /^(core|archviz|full)$/], ["--port", "MAX_ULTRA_MCP_PORT", /^\d{1,5}$/]]) {
+  const index = process.argv.indexOf(flag);
+  if (index > 0 && valid.test(process.argv[index + 1] || "")) process.env[variable] = process.argv[index + 1];
+}
+
 const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");

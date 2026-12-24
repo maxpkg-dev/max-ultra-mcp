@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: Use Local Models in AI Client Setup. A new window connects OpenCode (through its CLI) and T3 Code (through its settings file) in one click, with the core tool profile, and gives step-by-step setup for Ollama or LM Studio models, Strata and Orca. The server also accepts `--profile` and `--port` arguments for clients whose MCP settings have no environment block.
+
 ## 1.7.1 - 2026-12-02
 
 - Fixed: AI Client Setup shows "Restart required" only for the client that still runs a Max Ultra MCP server from before an update. Connecting Claude Code no longer leaves the Codex card asking for a restart, and the other way round, so both clients show MCP Ready side by side. A client connected again while it still runs the previous server now shows "Restart required" instead of "MCP Ready".

@@ -14,6 +14,30 @@ from .qt import QtWidgets, QtCore, QtGui, Qt
 from .widgets import Window, JoinedTabBar, ActionButton, action, icon, copy_action, donate_action, COLORS, PillProgressBar, ThemedComboBox, RoundedTextEdit
 
 CLIENTS = [("openai", "Codex", "InstallOpenAI", "https://chatgpt.com/download/"), ("claudeCode", "Claude Code", "InstallClaudeCode", "https://claude.ai/download"), ("antigravity", "Antigravity", "InstallAntigravity", "https://antigravity.google/download")]
+LOCAL_CLIENTS = [("opencode", "OpenCode", "InstallOpenCode", "https://opencode.ai/download"), ("t3code", "T3 Code", "InstallT3Code", "https://t3.codes/download")]
+LOCAL_GUIDE = (
+    '<p style="margin-top:0">Local clients get the <b>core</b> tool profile: 79 tools, about 20,000 tokens of tool descriptions. '
+    'Give the model a context window of at least 32K tokens, or it cannot see the tools.</p>'
+    '<p style="font-size:13pt; font-weight:700; margin-bottom:4px">1. Get a local model</p>'
+    '<p style="margin-top:0"><b>Ollama:</b> install it from <a href="https://ollama.com/download/windows">ollama.com</a>, then run '
+    '<code>ollama pull qwen3:8b</code> (5.2 GB; <code>qwen3:4b</code>, 2.5 GB, for weaker computers). '
+    'In Ollama Settings set Context length to 32K or more.<br>'
+    '<b>LM Studio:</b> download a Qwen3 model, set its context length to 32K or more, and start the local server in the Developer tab.</p>'
+    '<p style="font-size:13pt; font-weight:700; margin-bottom:4px">2. OpenCode</p>'
+    '<p style="margin-top:0">Click <b>Connect to OpenCode</b> above. Start Ollama or LM Studio first: OpenCode finds them on this computer by itself. '
+    'Start <code>opencode</code>, type <code>/models</code>, pick the local model, then paste the Test prompt.</p>'
+    '<p style="font-size:13pt; font-weight:700; margin-bottom:4px">3. T3 Code</p>'
+    '<p style="margin-top:0">Click <b>Connect to T3 Code</b> above. T3 Code passes its MCP servers to every agent it runs. '
+    'T3 Code has no built-in model of its own: for a local model, enable OpenCode in T3 Code Settings &gt; Providers and pick the Ollama or LM Studio model there. '
+    'Start a new agent session after connecting.</p>'
+    '<p style="font-size:13pt; font-weight:700; margin-bottom:4px">4. Strata</p>'
+    '<p style="margin-top:0"><a href="https://github.com/niko1221/strata">Strata</a> runs models on this computer; it is a model source, not a client. '
+    'Run <code>strata connect</code> and point OpenCode or Claude Code at the Strata model, then connect that client here or on the Setup tab.</p>'
+    '<p style="font-size:13pt; font-weight:700; margin-bottom:4px">5. Orca</p>'
+    '<p style="margin-top:0"><a href="https://orca.dev">Orca</a> runs other agents side by side and reads their MCP servers. '
+    'Connect OpenCode here, or Claude Code or Codex on the Setup tab. Orca then lists Max Ultra MCP under Settings &gt; MCP servers &gt; In your agents, '
+    'and its agents can use it with their local model.</p>'
+)
 TEST_PROMPT = (
     "Use Max Ultra MCP to list connected 3ds Max instances. If exactly one is connected, select it and report its version, "
     "connection health, scene summary and capabilities. If none are connected, tell me to start "
@@ -498,6 +522,13 @@ class Onboarding(Window):
             self.card_statuses.append(status)
         self.card_grid.setHorizontalSpacing(12)
         self.card_grid.setVerticalSpacing(10)
+        self.local_models = action(client.root, "plug-zap", "Use Local Models", client.show_local_models)
+        self.local_models.setObjectName("useLocalModels")
+        self.local_models.setIconSize(QtCore.QSize(24, 24))
+        self.local_models.setMinimumHeight(48)
+        self.local_models.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.local_models.setToolTip("Connect OpenCode, T3 Code, Strata or Orca to work with a model that runs on this computer")
+        setup_layout.addWidget(self.local_models)
         self.detail = PassiveBrowser()
         self.detail.setObjectName("setupJournal")
         self.detail.setReadOnly(True)
@@ -668,6 +699,132 @@ class Onboarding(Window):
             self.client.integration_message = "Install the desktop app, click Refresh Status, then Connect on the same client card."
             self.update_status()
         elif state in ("not_configured", "restart_required", "configured"):
+            self.client.start_integration("Install", identifier, ["-" + switch])
+        else:
+            self.client.refresh_agents()
+
+
+class LocalModelsWindow(Window):
+    """Clients that work with a model running on this computer: one-click setup where the client allows it, steps elsewhere."""
+    def __init__(self, client, parent):
+        super().__init__(client.root, "Use Local Models", parent)
+        self.client = client
+        self.resize(640, 640)
+        self.setMinimumSize(320, 320)
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(8)
+        intro = QtWidgets.QLabel("Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. "
+                                 "OpenCode and T3 Code connect in one click; Strata and Orca use the steps below.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.card_grid = QtWidgets.QGridLayout()
+        self.card_grid.setHorizontalSpacing(12)
+        self.card_grid.setVerticalSpacing(10)
+        layout.addLayout(self.card_grid)
+        self.cards = []
+        self.card_panels = []
+        self.card_statuses = []
+        self.card_details = []
+        for index, (identifier, label, switch, url) in enumerate(LOCAL_CLIENTS):
+            card = QtWidgets.QWidget()
+            card_layout = QtWidgets.QVBoxLayout(card)
+            card_layout.setContentsMargins(5, 8, 5, 8)
+            card_layout.setSpacing(6)
+            button = ActionButton()
+            button.setText(label)
+            button.setAccessibleName(label)
+            button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            button.setIcon(icon(client.root, "plug-zap"))
+            button.setIconSize(QtCore.QSize(40, 40))
+            button.setMinimumHeight(96)
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+            button.clicked.connect(lambda checked=False, client_id=identifier: self.activate_client(client_id))
+            card_layout.addWidget(button)
+            status = QtWidgets.QLabel("Checking...")
+            status.setAlignment(Qt.AlignCenter)
+            status.setWordWrap(True)
+            card_layout.addWidget(status)
+            detail = QtWidgets.QLabel()
+            detail.setAlignment(Qt.AlignCenter)
+            detail.setWordWrap(True)
+            themes.set_style(detail, "color:@disabled_text")
+            card_layout.addWidget(detail)
+            card_layout.addStretch()
+            self.card_grid.addWidget(card, 0, index)
+            self.cards.append(button)
+            self.card_panels.append(card)
+            self.card_statuses.append(status)
+            self.card_details.append(detail)
+        self.guide = PassiveBrowser()
+        self.guide.setObjectName("localModelsGuide")
+        self.guide.setOpenLinks(False)
+        self.guide.anchorClicked.connect(self.open_link)
+        self.guide.setMinimumHeight(220)
+        self.guide.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.guide.setHtml(LOCAL_GUIDE)
+        layout.addWidget(self.guide, 1)
+        self.progress = PillProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setRange(0, 0)
+        self.progress.hide()
+        layout.addWidget(self.progress)
+        controls = QtWidgets.QHBoxLayout()
+        self.refresh = action(client.root, "refresh-cw", "Refresh Status", client.refresh_agents)
+        controls.addWidget(self.refresh)
+        controls.addStretch()
+        controls.addWidget(copy_action(client.root, "Copy Test Prompt", TEST_PROMPT))
+        layout.addLayout(controls)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        self.outer.addWidget(scroll)
+        self.update_status()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "card_panels"):
+            wide = self.width() >= 460
+            for index, card in enumerate(self.card_panels):
+                self.card_grid.addWidget(card, 0 if wide else index, index if wide else 0)
+
+    def open_link(self, url):
+        if url.scheme() == "https":
+            QtGui.QDesktopServices.openUrl(url)
+
+    def update_status(self):
+        busy = self.client.integration is not None
+        self.progress.setVisible(busy)
+        self.refresh.setEnabled(not busy)
+        parser = self.client.integration_result
+        for button, status_label, detail_label, (identifier, label, switch, url) in zip(self.cards, self.card_statuses, self.card_details, LOCAL_CLIENTS):
+            state = self.client.client_state(identifier)
+            title = {"desktop_missing": "Download " + label, "not_configured": "Connect to " + label, "restart_required": "Connect to " + label,
+                     "install_failed": "Connect to " + label}.get(state, label)
+            status_text = {"configured": "MCP Ready", "not_configured": "Not connected", "restart_required": "Restart required",
+                           "desktop_missing": "Not installed", "install_failed": "Setup failed", "check_failed": "Check failed — refresh status",
+                           "runtime_missing": "Runtime unavailable", "unknown": "Refresh Status", "checking": "Checking..."}.get(state, state.replace("_", " "))
+            if busy:
+                title = label
+                active = not self.client.integration_client or self.client.integration_client == identifier
+                status_text = ("Checking..." if self.client.integration_action == "Status" else "Setting up...") if active else "Waiting..."
+            status_label.setText(status_text)
+            themes.set_style(status_label, "color:" + ("@disabled_text" if busy else COLORS["success"] if state == "configured" else COLORS["error"] if state in ("check_failed", "install_failed", "runtime_check_failed") else COLORS["warning"]))
+            detail_label.setText("" if busy or parser is None else parser.get(identifier, "detail", fallback=""))
+            button.setText(title)
+            button.setToolTip(title)
+            button.setEnabled(not busy and state in ("configured", "desktop_missing", "not_configured", "restart_required", "install_failed"))
+
+    def activate_client(self, identifier):
+        _, label, switch, url = next(row for row in LOCAL_CLIENTS if row[0] == identifier)
+        state = self.client.client_state(identifier)
+        if state == "desktop_missing":
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+            self.client.integration_message = "Install {}, click Refresh Status, then Connect on the same card.".format(label)
+            self.update_status()
+        elif state in ("not_configured", "restart_required", "configured", "install_failed"):
             self.client.start_integration("Install", identifier, ["-" + switch])
         else:
             self.client.refresh_agents()

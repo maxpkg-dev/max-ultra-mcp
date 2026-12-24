@@ -11,6 +11,8 @@ param(
     [switch]$InstallOpenAI,
     [switch]$InstallClaudeCode,
     [switch]$InstallAntigravity,
+    [switch]$InstallOpenCode,
+    [switch]$InstallT3Code,
     [switch]$ConfirmCliInstall
 )
 
@@ -28,6 +30,7 @@ $nodeProbeTimeoutMilliseconds = 5000
 $installDeadlineUtc = [DateTime]::UtcNow.AddSeconds(90)
 $script:integrationCancelPath = if ($Action -eq 'InstallCli') { $ResultPath + '.cancel' } else { '' }
 . (Join-Path $PSScriptRoot 'antigravity-integration.ps1')
+. (Join-Path $PSScriptRoot 'local-clients-integration.ps1')
 
 function ConvertTo-IniValue([object]$Value) {
     if ($null -eq $Value) { return '' }
@@ -361,6 +364,8 @@ function Get-StdioHostOwner($Process, [hashtable]$ProcessesById) {
         $name = [IO.Path]::GetFileNameWithoutExtension([string]$parent.Name)
         if ($name -match '^(?i)(codex|chatgpt)') { return 'openai' }
         if ($name -match '^(?i)claude') { return 'claudeCode' }
+        if ($name -match '^(?i)opencode') { return 'opencode' }
+        if ($name -match '^(?i)t3(\s*code)?$') { return 't3code' }
         $current = $parent
     }
     return 'unknown'
@@ -595,6 +600,8 @@ try {
     $claudeCode = Get-ClientStatus 'claudeCode' 'Claude Code' 'claude' ([DateTime]::UtcNow.AddSeconds(22))
     $openAIDesktop = Get-DesktopClientStatus 'openai'
     $claudeDesktop = Get-DesktopClientStatus 'claudeCode'
+    $openCode = Get-OpenCodeStatus ([DateTime]::UtcNow.AddSeconds(22))
+    $t3Code = Get-T3CodeStatus $nodePath
 
     if ($Action -eq 'InstallCli') {
         if (-not $ConfirmCliInstall -or $InstallAntigravity -or ($InstallOpenAI -eq $InstallClaudeCode)) { throw 'Confirm installation of exactly one supported CLI.' }
@@ -609,6 +616,8 @@ try {
         if ($InstallOpenAI -and $openAIDesktop.Available) { $openAI = Install-OpenAIClient $openAI $nodePath $installDeadlineUtc }
         if ($InstallClaudeCode -and $claudeDesktop.Available) { $claudeCode = Install-ClaudeCodeClient $claudeCode $nodePath $installDeadlineUtc }
         if ($InstallAntigravity -and $antigravity.installed -eq 'true') { $antigravity = Install-AntigravityClient $antigravity $nodePath $installDeadlineUtc }
+        if ($InstallOpenCode -and $openCode.state -ne 'desktop_missing') { $openCode = Install-OpenCodeClient $openCode $nodePath $installDeadlineUtc }
+        if ($InstallT3Code -and $t3Code.state -ne 'desktop_missing') { $t3Code = Install-T3CodeClient $t3Code $nodePath $installDeadlineUtc }
     }
 
     $openAI = Add-DesktopClientStatus $openAI $openAIDesktop
@@ -623,11 +632,15 @@ try {
     if ($Action -eq 'Install' -and $InstallAntigravity -and -not $InstallOpenAI -and -not $InstallClaudeCode) {
         $message = if ($antigravity.state -eq 'configured') { 'Antigravity settings saved. Run the Test prompt.' } else { 'Antigravity setup needs attention.' }
     }
+    if ($Action -eq 'Install' -and $InstallOpenCode) { $message = if ($openCode.state -eq 'configured') { 'OpenCode is connected. Run the Test prompt in OpenCode.' } else { 'OpenCode setup needs attention.' } }
+    if ($Action -eq 'Install' -and $InstallT3Code) { $message = if ($t3Code.state -eq 'configured') { 'T3 Code settings saved. Start a new agent session and run the Test prompt.' } else { 'T3 Code setup needs attention.' } }
     Write-IntegrationResult ([ordered]@{
         operation = [ordered]@{ state = 'complete'; action = $Action.ToLowerInvariant(); message = $message; stages = ($script:cliInstallStages -join '|'); stageKinds = ($script:cliInstallStageKinds -join '|') }
         openai = ConvertTo-ClientResult $openAI
         claudeCode = ConvertTo-ClientResult $claudeCode
         antigravity = $antigravity
+        opencode = $openCode
+        t3code = $t3Code
         runtime = [ordered]@{ ready = $runtimeReady.ToString().ToLowerInvariant(); state = $runtimeResult.State; detail = $runtimeResult.Detail; candidate = $runtimeResult.Candidate; command = $nodePath; server = $serverPath; arguments = '"' + $serverPath + '" --stdio'; environment = "MAX_ULTRA_MCP_TOOL_PROFILE=$Profile" }
     })
     exit 0
