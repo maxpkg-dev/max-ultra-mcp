@@ -200,6 +200,16 @@ def run():
         restored.deleteLater()
         # Suggestion chips are pills: the radius is half their height.
         assert all("border-radius:%dpx" % (chip.height() // 2) in chip.styleSheet() for chip in view.suggestions)
+        # The microphone focuses the message box and opens Windows voice typing; no keys are sent in the fixture.
+        pressed = []
+        original_press = chat.press_voice_typing
+        chat.press_voice_typing = lambda: pressed.append(True)
+        view.mic_button.click()
+        application.processEvents()
+        QtCore.QThread.msleep(200)
+        application.processEvents()
+        chat.press_voice_typing = original_press
+        assert pressed and view.mic_button.height() == view.send_button.height()
         # The agent picker and New Chat share one height.
         assert view.picker.height() == view.new_button.height()
         # Narrow panels keep the scene pills, mode switch and message box usable.

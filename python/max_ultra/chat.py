@@ -3,6 +3,7 @@
 # Project website: https://3dground.net
 # Developed by Lukianenko Vasyl
 
+import ctypes
 import html
 import json
 import os
@@ -183,6 +184,19 @@ class ChatBanner(StatusBanner):
         self.message = message
         super().show_message(message, kind)
         themes.set_label(self.label, link_text(message))
+
+
+def press_voice_typing():
+    """Win+H opens Windows voice typing for the focused field. No audio passes through this script."""
+    try:
+        user = ctypes.windll.user32
+        windows, letter, release = 0x5B, 0x48, 0x0002
+        user.keybd_event(windows, 0, 0, 0)
+        user.keybd_event(letter, 0, 0, 0)
+        user.keybd_event(letter, 0, release, 0)
+        user.keybd_event(windows, 0, release, 0)
+    except (AttributeError, OSError):
+        pass
 
 
 def set_font(widget, rules, points, family="Segoe UI"):
@@ -894,6 +908,11 @@ class ChatView(QtWidgets.QWidget):
         self.input.submitted.connect(self.send)
         self.input.focus_changed = self.composer_focus
         composer.addWidget(self.input, 1, Qt.AlignVCenter)
+        self.mic_button = action(self.root, "mic", "Dictate", self.dictate)
+        self.mic_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.mic_button.setToolTip("Dictate with Windows voice typing (Win+H); speak, then press Enter to send")
+        self.mic_button.setAccessibleName("Dictate with Windows voice typing")
+        composer.addWidget(self.mic_button, 0, Qt.AlignBottom)
         self.send_button = action(self.root, "send", "Send", self.send_or_stop)
         self.send_button.setFocusPolicy(Qt.StrongFocus)
         composer.addWidget(self.send_button, 0, Qt.AlignBottom)
@@ -1179,6 +1198,12 @@ class ChatView(QtWidgets.QWidget):
         self.set_running(True)
         self.timer.start()
 
+    def dictate(self):
+        """Windows voice typing types into the focused field, so focus the message box and open it with Win+H."""
+        self.input.window().activateWindow()
+        self.input.setFocus(Qt.OtherFocusReason)
+        QtCore.QTimer.singleShot(120, press_voice_typing)
+
     def max_year(self):
         match = re.match(r"max-(\d{4})-", str(getattr(self.client, "instance_id", "")))
         return match.group(1) if match else ""
@@ -1270,6 +1295,8 @@ class ChatView(QtWidgets.QWidget):
             button.setFixedHeight(small)
             button.setIconSize(QtCore.QSize(small - 10, small - 10))
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.mic_button.setFixedSize(button_size, button_size)
+        self.mic_button.setIconSize(QtCore.QSize(glyph, glyph))
         for button in (self.new_button, self.send_button):
             button.setProperty("ultraCompact", tiny)
             button.setProperty("largeControls", large)
@@ -1294,6 +1321,7 @@ class ChatView(QtWidgets.QWidget):
         # The agent picker and New Chat always share one height.
         self.picker.setFixedHeight(button_size)
         self.new_button.setFixedHeight(button_size)
+        self.send_button.setFixedHeight(button_size)
         self.confirm_yes.setText("Yes" if tiny else "Yes, Change the Scene")
         self.confirm_yes.setToolTip("Yes, change the scene")
         # A wrapped placeholder would read as two broken lines in a tiny panel.

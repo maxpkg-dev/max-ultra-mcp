@@ -262,3 +262,4 @@ python/max_ultra/agents.py
 python/max_ultra/chat.py
 assets/icons/plus.svg
 assets/icons/square.svg
+assets/icons/mic.svg
