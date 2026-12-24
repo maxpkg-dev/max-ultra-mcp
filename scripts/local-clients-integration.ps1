@@ -23,12 +23,12 @@ function Get-LocalServerArguments([string]$ServerPath, [int]$Port) {
 $openCodeInstallUrl = 'https://opencode.ai/download'
 $openCodeInstructions = 'Install OpenCode from opencode.ai, then refresh status and click Connect to OpenCode. For a local model, start Ollama or LM Studio first: OpenCode finds them on this computer by itself. Pick the model in OpenCode with /models.'
 
-function Get-OpenCodeStatus([DateTime]$DeadlineUtc) {
+function Get-OpenCodeStatus([DateTime]$DeadlineUtc, [int]$TimeoutMilliseconds = $clientCommandTimeoutMilliseconds) {
     $commandPath = Resolve-ClientCommandPath 'opencode' 'opencode'
     if (-not $commandPath) {
         return New-LocalClientStatus 'desktop_missing' 'OpenCode was not found. Install it, then refresh status.' $openCodeInstallUrl $openCodeInstructions
     }
-    $listProbe = Invoke-ExternalCommand $commandPath @('mcp', 'list') $DeadlineUtc $clientCommandTimeoutMilliseconds
+    $listProbe = Invoke-ExternalCommand $commandPath @('mcp', 'list') $DeadlineUtc $TimeoutMilliseconds
     if ($listProbe.TimedOut -or $listProbe.InvocationFailed -or $listProbe.ExitCode -ne 0) {
         $status = New-LocalClientStatus 'check_failed' 'OpenCode did not list its MCP servers. Run "opencode mcp list" in a terminal, then refresh status.' $openCodeInstallUrl $openCodeInstructions
         $status.commandPath = $commandPath
@@ -54,9 +54,15 @@ function Install-OpenCodeClient($Status, [string]$NodePath, [DateTime]$DeadlineU
     if ([string]::IsNullOrWhiteSpace($NodePath) -or -not (Test-Path -LiteralPath $serverPath -PathType Leaf)) { $Status.state = 'runtime_missing'; $Status.configured = 'false'; $Status.detail = 'The Max Ultra MCP runtime is unavailable. Refresh status.'; return $Status }
     $arguments = @('mcp', 'add', $serverName, '--global', '--', [IO.Path]::GetFullPath($NodePath)) + (Get-LocalServerArguments $serverPath $Port)
     $install = Invoke-ExternalCommand $Status.commandPath $arguments $DeadlineUtc $clientCommandTimeoutMilliseconds
-    $refreshed = Get-OpenCodeStatus $DeadlineUtc
+    # The first "mcp list" after OpenCode's first registration starts the new server and can take longer than a status check allows.
+    $refreshed = Get-OpenCodeStatus $DeadlineUtc 30000
+    if ($refreshed.state -eq 'check_failed') { $refreshed = Get-OpenCodeStatus $DeadlineUtc 30000 }
     if ($refreshed.state -in @('configured', 'restart_required')) {
         if ($refreshed.state -eq 'configured') { $refreshed.detail = 'Connected. Start a chat in OpenCode and run the Test prompt. ' + $refreshed.detail }
+        return $refreshed
+    }
+    if ($refreshed.state -eq 'check_failed' -and -not $install.TimedOut -and -not $install.InvocationFailed -and $install.ExitCode -eq 0) {
+        $refreshed.detail = 'OpenCode saved the server, but did not confirm its status in time. Click Refresh Status in a moment.'
         return $refreshed
     }
     $reason = if ($install.TimedOut) { 'timed out' } elseif ($install.InvocationFailed) { 'could not start' } else { 'exited with code ' + $install.ExitCode }

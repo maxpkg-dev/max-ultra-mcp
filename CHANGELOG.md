@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added: Use Local Models in AI Client Setup. A new window connects OpenCode (through its CLI) and T3 Code (through its settings file) in one click, with the core tool profile, and gives step-by-step setup for Ollama or LM Studio models, Strata and Orca. The server also accepts `--profile` and `--port` arguments for clients whose MCP settings have no environment block.
+- Added: Use Local Models in AI Client Setup. A wide button switches the window between cloud agents (Codex, Claude Code, Antigravity) and local models, and remembers the choice. In local mode, OpenCode (through its CLI) and T3 Code (through its settings file) connect in one click with the core tool profile, and the window gives step-by-step setup for Ollama or LM Studio models, Strata and Orca. The server also accepts `--profile` and `--port` arguments for clients whose MCP settings have no environment block.
 
 ## 1.7.1 - 2026-12-02
 

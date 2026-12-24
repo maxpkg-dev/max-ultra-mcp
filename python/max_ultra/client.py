@@ -15,7 +15,7 @@ import sys
 from .qt import QtCore, QtWidgets, QtGui, max_parent, protect_keyboard, release_keyboard
 from . import themes
 from .widgets import Panel, MiniPanel
-from .dialogs import SettingsWindow, AboutWindow, Onboarding, LocalModelsWindow, CLIENTS
+from .dialogs import SettingsWindow, AboutWindow, Onboarding, CLIENTS
 from .skills_window import SkillsWindow
 from .settings import Settings, read_ini
 from .journal import Journal
@@ -381,9 +381,6 @@ class Client:
     def show_onboarding(self):
         self.show_dialog("onboarding", Onboarding)
 
-    def show_local_models(self):
-        self.show_dialog("local_models", LocalModelsWindow)
-
     def show_about(self):
         self.show_dialog("about", AboutWindow)
 
@@ -611,8 +608,6 @@ class Client:
                     self.dialogs["skills"].operation_finished()
         if "onboarding" in self.dialogs:
             self.dialogs["onboarding"].update_status()
-        if "local_models" in self.dialogs:
-            self.dialogs["local_models"].update_status()
         if "skills" in self.dialogs:
             self.dialogs["skills"].set_busy(self.skills_helper is not None)
         if "settings" in self.dialogs:

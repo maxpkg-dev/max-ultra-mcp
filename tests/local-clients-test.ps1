@@ -40,17 +40,20 @@ function Invoke-Helper([string[]]$Arguments) {
 
 try {
     foreach ($folder in @($binRoot, (Join-Path $profileRoot 'AppData\Roaming'), (Join-Path $profileRoot 'AppData\Local'))) { [void][IO.Directory]::CreateDirectory($folder) }
-    # Stand-in for the OpenCode CLI: "mcp add" records its arguments, "mcp list" reports the saved server.
+    # Stand-in for the OpenCode CLI: "mcp add" records its arguments, "mcp list" reports the saved server. The first list after
+    # a registration fails, as a slow first start of the new server does, so Connect must retry it.
     $registered = Join-Path $binRoot 'registered.txt'
     [IO.File]::WriteAllText((Join-Path $binRoot 'opencode.cmd'), (@(
         '@echo off',
         'if not "%~1"=="mcp" exit /b 2',
         'if "%~2"=="add" goto add',
         'if not "%~2"=="list" exit /b 2',
+        'if exist "%~dp0first-list.txt" (del "%~dp0first-list.txt" & exit /b 1)',
         'if exist "%~dp0registered.txt" (echo   max-ultra-mcp  connected) else (echo No MCP servers configured)',
         'exit /b 0',
         ':add',
         'echo %*> "%~dp0registered.txt"',
+        'echo first> "%~dp0first-list.txt"',
         'exit /b 0'
     ) -join "`r`n"))
 
