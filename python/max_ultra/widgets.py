@@ -1259,6 +1259,7 @@ class Panel(Window):
         chat = mode == "chat"
         self.log.setVisible(not chat)
         self.chat.setVisible(chat)
+        QtCore.QTimer.singleShot(0, self.update_minimum_height)
         if chat:
             self.filters.hide()
             self.latest.hide()
@@ -1397,6 +1398,18 @@ class Panel(Window):
         self.hide_button.setIconSize(QtCore.QSize(glyph, glyph))
         self.chat.set_controls(button_size, 14 if tiny else 34 if extra_large else 26 if large else 20, tiny, large, extra_large)
         self.top_row.invalidate()
+        QtCore.QTimer.singleShot(0, self.update_minimum_height)
+
+    def update_minimum_height(self):
+        """Never let the window get shorter than the header, the footer and a usable log or chat for this size tier."""
+        row = max(16, self.log.fontMetrics().lineSpacing())
+        self.log.setMinimumHeight(row * 3 + 8)
+        self.chat.setMinimumHeight(self.chat.minimum_body_height())
+        self.setMinimumHeight(180)
+        minimum = max(180, self.minimumSizeHint().height())
+        self.setMinimumHeight(minimum)
+        if self.height() < minimum:
+            self.resize(self.width(), minimum)
 
     def update_journal_density(self):
         # Window dimensions are logical pixels; point sizes retain DPI scaling.

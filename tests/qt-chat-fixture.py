@@ -339,6 +339,12 @@ def run():
         view.new_chat()
         application.processEvents()
         assert view.suggestion_columns == 1 and view.input.placeholderText() == "Ask the agent"
+        # The window cannot get shorter than its header, footer and a usable chat: nothing overlaps.
+        for _ in range(4):
+            panel.resize(panel.width(), 100)
+            application.processEvents()
+        assert panel.height() == panel.minimumHeight() > 180
+        assert view.composer.height() >= view.composer.sizeHint().height() and view.scroll.height() > 20
         panel.resize(760, 860)
         application.processEvents()
         assert panel.mode_switch.chips["activity"].text() == "Log" and view.suggestion_columns == 2 and view.points == 11

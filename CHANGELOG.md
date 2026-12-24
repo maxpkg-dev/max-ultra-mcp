@@ -13,6 +13,7 @@
 - Added: The Claude Code model picker names versions, such as Fable 5.2 and Opus 5.6, and updates them from the model the agent reports, so a new release shows without an update. A new chat notes in small type that the agent's own app has more features than the built-in chat.
 - Added: Codex replies show an approximate price, marked with ≈, estimated from OpenAI API prices for GPT-6-Luna and GPT-5.6-Luna; other Codex models show tokens only.
 - Changed: The time, tokens, price and chat total under a chat reply are small black badges with white text. Hovering one shows a themed card that explains it: the token split, that the price is what the API would bill and a subscription does not charge per message, and for a local model in OpenCode how much the same tokens would cost on an API. OpenCode replies that end normally now finish without an error and report their tokens.
+- Fixed: The panel can no longer be made so short that the chat message box, its pickers and the footer overlap. The minimum height follows the size tier and the shown mode: the header, the footer and a usable log or chat with room for about two lines.
 - Changed: Hide Panel is a small button at the end of the scene details row, away from the close button.
 
 ## 1.8.0 - 2026-12-24

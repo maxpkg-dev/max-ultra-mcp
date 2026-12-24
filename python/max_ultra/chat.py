@@ -2149,6 +2149,13 @@ class ChatView(QtWidgets.QWidget):
         self.composer_layout.setSpacing(side)
         self.composer_actions.setSpacing(inner)
 
+    def minimum_body_height(self):
+        """The toolbar, the message box with its rows and room for about two lines of conversation."""
+        lines = int(self.points * 2 * 1.6) + 2 * self.list.contentsMargins().top()
+        self.setMinimumHeight(0)
+        fixed = self.toolbar.sizeHint().height() + 1 + max(self.holder.sizeHint().height(), self.holder.minimumSize().height()) + 2
+        return max(fixed, self.layout().minimumSize().height()) + lines
+
     def set_points(self, points):
         if points == self.points:
             return

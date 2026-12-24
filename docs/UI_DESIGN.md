@@ -156,6 +156,7 @@ Check each new piece of interface against these rules before it is reported as d
 - **No grey buttons on a colored surface.** On a warning, success, error or other tinted card, buttons use colored styles: green (`INSTALL_STYLE`) to go ahead, red (`DESTRUCTIVE_STYLE`) to cancel or delete. Buttons inside a card are smaller than the panel's action buttons.
 - **Reuse before inventing.** Use the shared controls, roles and styles of the existing windows; a new color or size needs a reason.
 - **Look at it.** Take screenshots in at least the narrowest and a normal width, in a dark and a light theme, and compare them with the existing windows before calling the work finished.
+- A window's minimum height comes from its content, not a fixed number: the panel sets it from its header, footer and the shown log or chat (toolbar, message box with its rows and about two lines of conversation) after every size-tier change and mode switch.
 
 ## Where to make changes
 
