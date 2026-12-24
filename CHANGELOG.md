@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Improved: In a narrow Max Ultra MCP window the activity log hides the time and the category label, so each line shows more of the message. The line color still shows the category, and the tooltip shows the full line with time and category.
+
 ## 1.7.1 - 2026-12-02
 
 - Fixed: AI Client Setup shows "Restart required" only for the client that still runs a Max Ultra MCP server from before an update. Connecting Claude Code no longer leaves the Codex card asking for a restart, and the other way round, so both clients show MCP Ready side by side. A client connected again while it still runs the previous server now shows "Restart required" instead of "MCP Ready".
