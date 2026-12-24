@@ -533,6 +533,49 @@ class TextPart(QtWidgets.QWidget):
                 widget.render(text, language, points, force)
 
 
+def format_seconds(seconds):
+    seconds = max(0.0, float(seconds))
+    if seconds < 10:
+        return "{:.1f} s".format(seconds)
+    if seconds < 60:
+        return "{} s".format(int(round(seconds)))
+    minutes, rest = divmod(int(round(seconds)), 60)
+    return "{} min {} s".format(minutes, rest) if rest else "{} min".format(minutes)
+
+
+def format_tokens(count):
+    if count < 1000:
+        return str(count)
+    if count < 100000:
+        return "{:.1f}k".format(count / 1000.0).replace(".0k", "k")
+    if count < 1000000:
+        return "{}k".format(int(round(count / 1000.0)))
+    return "{:.1f}M".format(count / 1000000.0).replace(".0M", "M")
+
+
+def format_cost(cost):
+    if cost < 0.001:
+        return "<$0.001" if cost > 0 else "$0"
+    return "${:.3f}".format(cost) if cost < 10 else "${:.2f}".format(cost)
+
+
+def reply_stats(seconds, usage, chat_cost=None):
+    """The line under a reply: how long it took, the tokens it used and, when the agent says, what it cost."""
+    parts = [format_seconds(seconds)] if seconds is not None else []
+    tip = []
+    if usage:
+        total = usage["input"] + usage["cached"] + usage["output"]
+        if total:
+            parts.append(format_tokens(total) + " tokens")
+            tip.append("Input {}, cached input {}, output {} tokens.".format(format_tokens(usage["input"]), format_tokens(usage["cached"]), format_tokens(usage["output"])))
+        if usage.get("cost") is not None:
+            parts.append(format_cost(usage["cost"]))
+            tip.append("Price in US dollars at API rates, as the agent reports it. A subscription plan is not billed per message.")
+    if chat_cost:
+        parts.append("chat " + format_cost(chat_cost))
+    return "  \u00b7  ".join(parts), " ".join(tip)
+
+
 class ToolSteps(QtWidgets.QFrame):
     """Consecutive tool calls as one compact recessed list."""
     def __init__(self, root, parent=None):
@@ -541,12 +584,15 @@ class ToolSteps(QtWidgets.QFrame):
         self.setObjectName("chatSteps")
         themes.set_style(self, STEPS_STYLE)
         self.rows = {}
+        self.clocks = {}
+        self.started = {}
+        self.seconds = {}
         self.points = 11
         self.layout_ = QtWidgets.QVBoxLayout(self)
         self.layout_.setContentsMargins(10, 5, 10, 5)
         self.layout_.setSpacing(2)
 
-    def add(self, identifier, name, detail):
+    def add(self, identifier, name, detail, seconds=None):
         if identifier in self.rows:
             return
         row = QtWidgets.QWidget(self)
@@ -566,6 +612,14 @@ class ToolSteps(QtWidgets.QFrame):
         note.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         themes.set_style(note, "color:@muted_text;")
         line.addWidget(note, 1)
+        clock = QtWidgets.QLabel()
+        clock.setTextFormat(Qt.PlainText)
+        clock.setToolTip("How long this step took")
+        line.addWidget(clock)
+        self.clocks[identifier] = clock
+        self.started[identifier] = time.monotonic()
+        if seconds is not None:
+            self.set_seconds(identifier, seconds)
         self.layout_.addWidget(row)
         error = QtWidgets.QLabel()
         error.setTextFormat(Qt.PlainText)
@@ -576,8 +630,14 @@ class ToolSteps(QtWidgets.QFrame):
         self.rows[identifier] = (status, title, note, error)
         self.set_points(self.points)
 
+    def set_seconds(self, identifier, seconds):
+        self.seconds[identifier] = seconds
+        self.clocks[identifier].setText(format_seconds(seconds))
+
     def finish(self, identifier, ok, detail):
         if identifier in self.rows:
+            if identifier not in self.seconds:
+                self.set_seconds(identifier, time.monotonic() - self.started[identifier])
             status, _, _, error = self.rows[identifier]
             status.set_state("ok" if ok else "failed")
             if detail and not ok:
@@ -587,9 +647,11 @@ class ToolSteps(QtWidgets.QFrame):
         return False
 
     def finish_all(self, ok):
-        for status, _, _, _ in self.rows.values():
+        for identifier, (status, _, _, _) in self.rows.items():
             if status.state == "running":
                 status.set_state("ok" if ok else "failed")
+                if identifier not in self.seconds:
+                    self.set_seconds(identifier, time.monotonic() - self.started[identifier])
 
     def set_points(self, points):
         self.points = points
@@ -597,6 +659,8 @@ class ToolSteps(QtWidgets.QFrame):
             set_font(title, "QLabel { color:@log_info; background:transparent; }", points - 1, "Consolas")
             set_font(note, "QLabel { color:@muted_text; background:transparent; }", points - 1)
             set_font(error, "QLabel { color:@log_error; background:transparent; padding-left:20px; }", points - 1)
+        for clock in self.clocks.values():
+            set_font(clock, "QLabel { color:@muted_text; background:transparent; }", points - 2)
 
     def refresh_icons(self):
         for status, _, _, _ in self.rows.values():
@@ -630,6 +694,19 @@ class AssistantMessage(QtWidgets.QWidget):
         status.addWidget(self.status_label, 1)
         self.layout_.addWidget(self.status)
         self.status.hide()
+        self.stats = QtWidgets.QLabel()
+        self.stats.setTextFormat(Qt.PlainText)
+        self.stats.setWordWrap(True)
+        self.layout_.addWidget(self.stats)
+        self.stats.hide()
+        self.started = time.monotonic()
+        self.usage = None
+        self.cost = None
+
+    def set_stats(self, text, tip=""):
+        self.stats.setText(text)
+        self.stats.setToolTip(tip)
+        self.stats.setVisible(bool(text))
 
     def insert(self, widget):
         self.layout_.insertWidget(self.layout_.indexOf(self.status), widget)
@@ -641,12 +718,12 @@ class AssistantMessage(QtWidgets.QWidget):
         self.parts[-1].text += text
         self.dirty.add(self.parts[-1])
 
-    def add_tool(self, identifier, name, detail):
+    def add_tool(self, identifier, name, detail, seconds=None):
         if not self.parts or not isinstance(self.parts[-1], ToolSteps):
             self.parts.append(ToolSteps(self.root, self))
             self.parts[-1].set_points(self.points)
             self.insert(self.parts[-1])
-        self.parts[-1].add(identifier, name, detail)
+        self.parts[-1].add(identifier, name, detail, seconds)
 
     def finish_tool(self, identifier, ok, detail):
         for part in reversed(self.parts):
@@ -683,6 +760,7 @@ class AssistantMessage(QtWidgets.QWidget):
         self.points = points
         set_font(self.caption, "QLabel { color:@muted_text; background:transparent; }", points - 2)
         set_font(self.status_label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+        set_font(self.stats, "QLabel { color:@muted_text; background:transparent; }", points - 2)
         for part in self.parts:
             if isinstance(part, TextPart) and (force or part in self.dirty):
                 part.render(points, force)
@@ -1385,8 +1463,10 @@ class ChatView(QtWidgets.QWidget):
                     if isinstance(part, TextPart) and part.text.strip():
                         parts.append({"text": part.text})
                     elif isinstance(part, ToolSteps):
-                        parts.append({"steps": [[title.text(), note.text(), status.state] for status, title, note, _ in part.rows.values()]})
-                entries.append({"role": "assistant", "label": widget.caption.text(), "parts": parts})
+                        parts.append({"steps": [[title.text(), note.text(), status.state, part.seconds.get(identifier)]
+                                                for identifier, (status, title, note, _) in part.rows.items()]})
+                entries.append({"role": "assistant", "label": widget.caption.text(), "parts": parts,
+                                "stats": widget.stats.text(), "stats_tip": widget.stats.toolTip(), "cost": widget.cost})
             elif isinstance(widget, QtWidgets.QLabel):
                 entries.append({"role": "divider", "text": widget.text()})
         return entries[-self.HISTORY_LIMIT:]
@@ -1426,11 +1506,17 @@ class ChatView(QtWidgets.QWidget):
                         message.add_text(str(part["text"]))
                     elif isinstance(part, dict) and isinstance(part.get("steps"), list):
                         for index, step in enumerate(part["steps"]):
-                            if isinstance(step, list) and len(step) == 3:
+                            if isinstance(step, list) and len(step) in (3, 4):
                                 identifier = "restored-{}-{}".format(number, index)
-                                message.add_tool(identifier, str(step[0]), str(step[1]))
+                                seconds = step[3] if len(step) == 4 and isinstance(step[3], (int, float)) else None
+                                message.add_tool(identifier, str(step[0]), str(step[1]), seconds)
+                                if seconds is None:
+                                    # Saved before steps were timed: keep the time empty.
+                                    message.parts[-1].seconds[identifier] = None
                                 message.finish_tool(identifier, step[2] != "failed", "")
                 message.finish(True)
+                message.cost = entry.get("cost") if isinstance(entry.get("cost"), (int, float)) else None
+                message.set_stats(str(entry.get("stats") or ""), str(entry.get("stats_tip") or ""))
             elif role == "divider":
                 self.add_divider(str(entry.get("text", "")))
         self.rerender()
@@ -1623,6 +1709,11 @@ class ChatView(QtWidgets.QWidget):
             elif kind == "done":
                 message.render(self.points)
                 message.finish(event["ok"])
+                usage = event.get("usage")
+                message.cost = usage.get("cost") if usage else None
+                spent = sum(widget.cost or 0 for widget in self.messages if isinstance(widget, AssistantMessage))
+                replies = sum(1 for widget in self.messages if isinstance(widget, AssistantMessage) and widget.cost)
+                message.set_stats(*reply_stats(time.monotonic() - message.started, usage, spent if replies > 1 else None))
                 if event.get("stopped"):
                     message.add_note("Stopped.")
                 elif not event["ok"]:

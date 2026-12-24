@@ -60,6 +60,7 @@ SYSTEM_PROMPT = (
     "The user is looking at this 3ds Max window, process id {pid}. Work in it through the Max Ultra MCP tools. "
     "Start with max_list_instances; if several instances are connected, select the one with process id {pid}. "
     "Work as in a normal session: open web pages the user links, search the web, and read attached files such as images and PDFs from the paths given. "
+    "Before modeling, materials, rendering, scene cleanup or other work of several steps, call max_skills_list and read the matching skill with max_skill_read, then follow it. "
     "Reply in the language of the user. Keep replies short and use Markdown: bold, lists, tables and fenced code blocks with a language. "
     "Never print secrets or full local paths of the user."
 )
@@ -109,6 +110,23 @@ def result_text(content):
     if isinstance(content, dict):
         return str(content.get("text") or content.get("message") or "")
     return ""
+
+
+def number(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def usage_summary(input_tokens=0, cached=0, output=0, cost=None):
+    """Token counts of one reply and its price in US dollars when the agent reports one."""
+    usage = {"input": number(input_tokens), "cached": number(cached), "output": number(output), "cost": None}
+    try:
+        usage["cost"] = None if cost is None else max(0.0, float(cost))
+    except (TypeError, ValueError):
+        usage["cost"] = None
+    return usage
 
 
 def first_line(text, limit=160):
@@ -200,7 +218,10 @@ class ClaudeCode(Adapter):
             text = str(event.get("result") or "") if failed else ""
             if failed and not text:
                 text = "Claude Code stopped: " + str(event.get("subtype") or "error")
-            return [{"kind": "done", "ok": not failed, "error": self.failure_hint(text) or first_line(text, 400)}]
+            usage = event.get("usage") or {}
+            summary = usage_summary(usage.get("input_tokens", 0) + number(usage.get("cache_creation_input_tokens")),
+                                    usage.get("cache_read_input_tokens"), usage.get("output_tokens"), event.get("total_cost_usd"))
+            return [{"kind": "done", "ok": not failed, "error": self.failure_hint(text) or first_line(text, 400), "usage": summary}]
         return []
 
 
@@ -252,7 +273,11 @@ class Codex(Adapter):
         if kind == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
             return [{"kind": "text", "text": item["text"] + "\n\n"}]
         if kind == "turn.completed":
-            return [{"kind": "done", "ok": True, "error": ""}]
+            usage = event.get("usage") or {}
+            # Codex reports tokens but no price: a ChatGPT plan is not billed per message.
+            cached = number(usage.get("cached_input_tokens"))
+            summary = usage_summary(number(usage.get("input_tokens")) - cached, cached, usage.get("output_tokens"))
+            return [{"kind": "done", "ok": True, "error": "", "usage": summary}]
         if kind in ("turn.failed", "error"):
             text = result_text(event.get("error")) or str(event.get("message") or "Codex reported an error")
             return [{"kind": "done", "ok": False, "error": self.failure_hint(text) or first_line(text, 400)}]

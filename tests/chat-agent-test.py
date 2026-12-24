@@ -60,7 +60,8 @@ class AdapterTests(unittest.TestCase):
                                                                      {"type": "tool_use", "id": "t1", "name": "mcp__max-ultra-mcp__max_run_script", "input": {"activity": "Create wall openings", "script": "x"}}]}},
             {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t0", "content": "ok"},
                                                      {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": [{"type": "text", "text": "Script failed\nline 2"}]}]}},
-            {"type": "result", "subtype": "success", "is_error": False, "result": "**Hi**"},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "**Hi**", "total_cost_usd": 0.0421,
+             "usage": {"input_tokens": 12, "cache_creation_input_tokens": 300, "cache_read_input_tokens": 15000, "output_tokens": 420}},
         ]
         events = [event for line in lines for event in adapter.parse(line)]
         kinds = [event["kind"] for event in events]
@@ -75,6 +76,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(done[0]["detail"], "Script failed line 2")
         self.assertEqual(kinds[-1], "done")
         self.assertTrue(events[-1]["ok"])
+        self.assertEqual(events[-1]["usage"], {"input": 312, "cached": 15000, "output": 420, "cost": 0.0421})
 
     def test_claude_reports_missing_server_and_login(self):
         adapter = ClaudeCode()
@@ -100,11 +102,12 @@ class AdapterTests(unittest.TestCase):
                  {"type": "item.started", "item": {"id": "i1", "type": "mcp_tool_call", "server": "max-ultra-mcp", "tool": "max_create_box", "arguments": {"name": "Table"}}},
                  {"type": "item.completed", "item": {"id": "i1", "type": "mcp_tool_call", "tool": "max_create_box", "status": "completed"}},
                  {"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": "Created."}},
-                 {"type": "turn.completed", "usage": {}}]
+                 {"type": "turn.completed", "usage": {"input_tokens": 9000, "cached_input_tokens": 8000, "output_tokens": 150}}]
         events = [event for line in lines for event in adapter.parse(line)]
         self.assertEqual(adapter.session, "th")
         self.assertEqual([event["kind"] for event in events], ["session", "thinking", "tool", "tool", "tool_done", "text", "done"])
         self.assertEqual(events[2]["detail"], "Table")
+        self.assertEqual(events[-1]["usage"], {"input": 1000, "cached": 8000, "output": 150, "cost": None})
         resumed = Codex().command("codex.exe", "", "th", "s")
         self.assertEqual(resumed[1:3], ["exec", "resume"])
         self.assertEqual(resumed[-2:], ["th", "-"])

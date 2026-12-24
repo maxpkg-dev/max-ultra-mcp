@@ -36,7 +36,7 @@ class ScriptedRun:
                       {"kind": "tool", "id": "2", "name": "max_material_assign", "detail": "Oak"},
                       {"kind": "tool_done", "id": "2", "ok": False, "detail": "Material not found"},
                       {"kind": "text", "text": REPLY[:40]}, {"kind": "text", "text": REPLY[40:]},
-                      {"kind": "done", "ok": True, "error": ""}]
+                      {"kind": "done", "ok": True, "error": "", "usage": {"input": 300, "cached": 15000, "output": 420, "cost": 0.042}}]
 
     def poll(self):
         if self.stopped:
@@ -188,6 +188,14 @@ def run():
             view.apply_theme()
             application.processEvents()
             assert codes[0].highlighter.formats["keyword"].foreground().color().name() == themes.style("@accent")
+        # Each reply says how long it took, its tokens and price; each step its own time; the chat total from the second reply.
+        replies = [widget for widget in view.messages if isinstance(widget, chat.AssistantMessage) and widget.stats.isVisibleTo(view)]
+        assert replies and " s" in replies[0].stats.text() and "15.7k tokens" in replies[0].stats.text() and "$0.042" in replies[0].stats.text()
+        assert "subscription" in replies[0].stats.toolTip()
+        assert "chat $0.084" in chat.reply_stats(2, {"input": 1, "cached": 0, "output": 1, "cost": 0.042}, 0.084)[0]
+        steps = [part for part in replies[0].parts if isinstance(part, chat.ToolSteps)][0]
+        assert all(clock.text().endswith(" s") for clock in steps.clocks.values())
+        assert chat.format_seconds(72) == "1 min 12 s" and chat.format_tokens(1500) == "1.5k" and chat.format_cost(0.0004) == "<$0.001"
         # The conversation survives a restart: a new chat view shows it and resumes the same agent session.
         saved_session = view.session
         saved_count = len(view.messages)
@@ -196,6 +204,9 @@ def run():
         assert len(restored.messages) == saved_count and restored.session == saved_session and not restored.empty.isVisible()
         assert any(isinstance(widget, chat.AssistantMessage) and "Table" in widget.plain_text() for widget in restored.messages)
         assert any(isinstance(part, chat.ToolSteps) and part.rows for widget in restored.messages if isinstance(widget, chat.AssistantMessage) for part in widget.parts)
+        assert any("tokens" in widget.stats.text() for widget in restored.messages if isinstance(widget, chat.AssistantMessage))
+        assert any(clock.text().endswith(" s") for widget in restored.messages if isinstance(widget, chat.AssistantMessage)
+                   for part in widget.parts if isinstance(part, chat.ToolSteps) for clock in part.clocks.values())
         restored.dispose()
         restored.deleteLater()
         # Suggestion chips are pills: the radius is half their height.

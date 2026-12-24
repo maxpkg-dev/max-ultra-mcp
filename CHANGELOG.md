@@ -7,6 +7,7 @@
 - Added: Messages written while the agent works go to a queue above the message box and are sent one by one when it finishes. Each can be removed before it starts; Stop or an error pauses the queue until you press Send Queued.
 - Added: The chat works like a normal Claude Code session: the agent runs in automatic permission mode, so it can open web pages you link, search the web and read files, and risky actions are refused. Attach images, PDFs and other files with the paperclip, by dropping them on the chat or by pasting a picture.
 - Added: Codex in the chat also gets live web search, automatic review of approvals and attached pictures. The command-line Codex that comes with the Codex desktop app is found automatically, and a model that only the desktop app may use is replaced with one Codex lists for the command line.
+- Added: Each chat reply ends with how long it took, the tokens it used and, for Claude Code, its price in US dollars at API rates; from the second priced reply the line also shows the chat total. Every tool step shows its own time. The chat agent is told to read the matching Max Ultra MCP skill before work of several steps.
 - Changed: Hide Panel is a small button at the end of the scene details row, away from the close button.
 
 ## 1.8.0 - 2026-12-24
