@@ -18,7 +18,7 @@ LOCAL_CLIENTS = [("opencode", "OpenCode", "InstallOpenCode", "https://opencode.a
 # Strata and Orca have no settings Max Ultra MCP can write; their cards open the official page and the steps below.
 LOCAL_GUIDES = [("strata", "Strata", "", "https://github.com/niko1221/strata"), ("orca", "Orca", "", "https://orca.dev")]
 LOCAL_GUIDE = (
-    '<p style="margin-top:0">Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. OpenCode and T3 Code connect in one click; Strata and Orca use the steps below. Local clients get the <b>core</b> tool profile: 79 tools, about 20,000 tokens of tool descriptions. '
+    '<p style="margin-top:0">Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. OpenCode and T3 Code connect in one click; Strata and Orca use the steps below. Local clients get the <b>core</b> tool profile: about 20 listed tools, about 3,000 tokens of tool descriptions; the rest are found on demand. '
     'Give the model a context window of at least 32K tokens, or it cannot see the tools. A graphics card matters: without one, a 4B model can take several minutes per answer.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">1. Get a local model</p>'
     '<p style="margin-top:0"><b>Ollama:</b> install it from <a href="https://ollama.com/download/windows" style="color:@support_link">ollama.com</a>, then run '
