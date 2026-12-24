@@ -196,9 +196,9 @@ async function run() {
   assert.equal(archvizTools.some((entry) => entry.name === "max_add_smooth_modifier"), true);
   assert.equal(fullTools.find((entry) => entry.name === "max_execute").annotations.openWorldHint, true);
   const runScriptTool = coreTools.find((entry) => entry.name === "max_run_script");
-  assert.equal(runScriptTool.inputSchema.properties.activity.maxLength, 80);
-  assert.equal(runScriptTool.inputSchema.required.includes("activity"), true);
-  assert.match(runScriptTool.description, /specific activity name is required/);
+  assert.equal(typeof runScriptTool.inputSchema.properties.activity, "object");
+  assert.equal(runScriptTool.inputSchema.required.includes("activity"), false);
+  assert.match(runScriptTool.description, /activity to name the operation in the 3ds Max log/);
   const uiDiagnosticsTool = coreTools.find((entry) => entry.name === "max_ui_diagnostics");
   assert.ok(uiDiagnosticsTool);
   assert.equal(uiDiagnosticsTool.annotations.readOnlyHint, true);
@@ -533,7 +533,8 @@ async function run() {
     assert.equal(max2022.activityLabels.at(-1), "Create preview box via MaxScript");
 
     const missingActivity = await rpc(hostA, { jsonrpc: "2.0", id: 162, method: "tools/call", params: { name: "max_run_script", arguments: { script: 'LayerManager.newLayerFromName "MCP_ACTIVITY_TEST"' } } });
-    assert.equal(missingActivity.error.code, -32602);
+    assert.equal(missingActivity.result.isError, false, JSON.stringify(missingActivity.result.structuredContent));
+    assert.equal(max2022.activityLabels.at(-1), "Unnamed operation via MaxScript");
 
 
     const invalidArgs = await rpc(hostA, { jsonrpc: "2.0", id: 17, method: "tools/call", params: { name: "max_create_box", arguments: { unexpected: true } } });
