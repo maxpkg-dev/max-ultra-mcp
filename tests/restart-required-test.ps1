@@ -25,6 +25,7 @@ try {
     function New-Process([int]$Id, [int]$ParentId, [string]$Name, [DateTime]$Started, [string]$CommandLine = '') {
         return [pscustomobject]@{ ProcessId = $Id; ParentProcessId = $ParentId; Name = $Name; CreationDate = $Started; CommandLine = $CommandLine }
     }
+    $script:serverStampPath = ''
     $stdio = '"node.exe" "' + $serverPath + '" --stdio'
     $daemon = '"node.exe" "' + $serverPath + '" --daemon --port 47635'
     function Test-Clients($Processes) {
@@ -58,6 +59,44 @@ try {
     $script:outdatedStdioHostOwners = $null
     $result = "openai=$(Test-StdioHostRestartRequired 'openai') opencode=$(Test-StdioHostRestartRequired 'opencode') t3code=$(Test-StdioHostRestartRequired 't3code')"
     Assert-Restart ($result -eq 'openai=False opencode=True t3code=False') "Outdated OpenCode server marked the wrong clients: $result"
+
+    # T3 Code runs Claude Code or Codex as agents, and they start the server: only a T3 Code restart replaces it, so T3 Code is the owner.
+    $t3Claude = New-Process 710 700 'claude.exe' $old.AddMinutes(-4)
+    $script:syntheticProcesses = @($t3App, $t3Claude, (New-Process 711 710 'node.exe' $old $stdio), $claudeApp, $shell, (New-Process 202 201 'node.exe' $new $stdio))
+    $script:outdatedStdioHostOwners = $null
+    $result = "claudeCode=$(Test-StdioHostRestartRequired 'claudeCode') t3code=$(Test-StdioHostRestartRequired 't3code')"
+    Assert-Restart ($result -eq 'claudeCode=False t3code=True') "Outdated server of a T3 Code agent marked the wrong clients: $result"
+    $script:syntheticProcesses = @($t3App, $t3Claude, (New-Process 711 710 'node.exe' $new $stdio))
+    $script:outdatedStdioHostOwners = $null
+    Assert-Restart (-not (Test-StdioHostRestartRequired 't3code')) 'A server started after T3 Code restarted still asked for a restart.'
+
+    # An MZP keeps file times without a time zone, so west of the build machine server.js can be dated hours ahead.
+    # The first time a build is seen is saved, so a client restarted after the install no longer counts as outdated.
+    $stampPath = Join-Path $fixtureRoot 'server-installed.json'
+    $script:serverStampPath = $stampPath
+    (Get-Item -LiteralPath $serverPath).LastWriteTimeUtc = [DateTime]::UtcNow.AddHours(5)
+    $beforeFirstCheck = [DateTime]::UtcNow
+    $script:syntheticProcesses = @($t3App)
+    $script:outdatedStdioHostOwners = $null
+    [void](Test-StdioHostRestartRequired 't3code')
+    $saved = [IO.File]::ReadAllText($stampPath) | ConvertFrom-Json
+    $savedUtc = [DateTime]::Parse([string]$saved.seenUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    Assert-Restart ($savedUtc -ge $beforeFirstCheck.AddSeconds(-1) -and $savedUtc -le [DateTime]::UtcNow.AddSeconds(1)) "A future file time was saved as the install time: $savedUtc"
+    $restarted = New-Process 720 4 'T3 Code.exe' ([DateTime]::Now.AddSeconds(5))
+    $script:syntheticProcesses = @($restarted, (New-Process 721 720 'node.exe' ([DateTime]::Now.AddSeconds(6)) $stdio))
+    $script:outdatedStdioHostOwners = $null
+    Assert-Restart (-not (Test-StdioHostRestartRequired 't3code')) 'A future server.js time kept asking a restarted T3 Code to restart.'
+    $script:syntheticProcesses = @($t3App, (New-Process 701 700 'node.exe' ([DateTime]::Now.AddMinutes(-30)) $stdio))
+    $script:outdatedStdioHostOwners = $null
+    Assert-Restart (Test-StdioHostRestartRequired 't3code') 'A server from before the install was not reported.'
+    # A new build replaces the saved time; a past file time is used as before.
+    (Get-Item -LiteralPath $serverPath).LastWriteTime = $serverTime
+    $script:syntheticProcesses = @($codexApp, $codexCli, (New-Process 102 101 'node.exe' $old $stdio))
+    $script:outdatedStdioHostOwners = $null
+    Assert-Restart (Test-StdioHostRestartRequired 'openai') 'A new build did not replace the saved install time.'
+    $saved = [IO.File]::ReadAllText($stampPath) | ConvertFrom-Json
+    Assert-Restart ([string]$saved.key -like ('*|' + $serverTime.ToUniversalTime().Ticks)) "The saved install time belongs to the wrong build: $($saved.key)"
+    $script:serverStampPath = ''
 
     # The Max-owned daemon is not a client's stdio server.
     $result = Test-Clients @((New-Process 300 4 '3dsmax.exe' $old.AddMinutes(-5)), (New-Process 301 300 'node.exe' $old $daemon))

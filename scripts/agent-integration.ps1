@@ -24,6 +24,7 @@ $serverName = 'max-ultra-mcp'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $serverPath = Join-Path $projectRoot 'core\server.js'
 $script:outdatedStdioHostOwners = $null
+$script:serverStampPath = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ResultPath))) 'server-installed.json'
 $statusCheckDeadlineUtc = [DateTime]::UtcNow.AddSeconds(15)
 $clientCommandTimeoutMilliseconds = 10000
 $nodeProbeTimeoutMilliseconds = 5000
@@ -354,29 +355,53 @@ function Resolve-ClientCommandPath([string]$ClientId, [string]$ExecutableName) {
 
 function Get-StdioHostOwner($Process, [hashtable]$ProcessesById) {
     # The client that started a stdio server is found among its parent processes: codex.exe or the ChatGPT / Codex app for openai, claude.exe or the Claude app for claudeCode.
+    # The nearest known client is the owner, except T3 Code: it runs Claude Code, Codex or OpenCode as agents that start the server, and only a T3 Code restart replaces that server.
+    $owner = 'unknown'
     $current = $Process
-    for ($depth = 0; $depth -lt 12 -and $null -ne $current; $depth++) {
+    for ($depth = 0; $depth -lt 16 -and $null -ne $current; $depth++) {
         $parentId = [int]$current.ParentProcessId
         if ($parentId -le 0 -or $parentId -eq [int]$current.ProcessId -or -not $ProcessesById.ContainsKey($parentId)) { break }
         $parent = $ProcessesById[$parentId]
         # A parent started after its child is a reused process id, not the real parent.
         if ($parent.CreationDate -and $current.CreationDate -and ([DateTime]$parent.CreationDate) -gt ([DateTime]$current.CreationDate)) { break }
         $name = [IO.Path]::GetFileNameWithoutExtension([string]$parent.Name)
-        if ($name -match '^(?i)(codex|chatgpt)') { return 'openai' }
-        if ($name -match '^(?i)claude') { return 'claudeCode' }
-        if ($name -match '^(?i)opencode') { return 'opencode' }
-        if ($name -match '^(?i)t3(\s*code)?$') { return 't3code' }
+        if ($name -match '^(?i)t3(\s*code)?($|\s+helper)') { return 't3code' }
+        if ($owner -ne 'unknown') { $current = $parent; continue }
+        if ($name -match '^(?i)(codex|chatgpt)') { $owner = 'openai' }
+        elseif ($name -match '^(?i)claude') { $owner = 'claudeCode' }
+        elseif ($name -match '^(?i)opencode') { $owner = 'opencode' }
         $current = $parent
     }
-    return 'unknown'
+    return $owner
+}
+
+function Get-ServerInstalledTimeUtc([string]$StampPath) {
+    # When this server.js build reached the disk. Its write time comes from the MZP archive, which keeps local time without a time zone,
+    # so on a computer west of the build machine it lies hours in the future and a freshly restarted client would still look outdated.
+    # The first time a build is seen, the earlier of its write time and now is saved next to the integration result and reused after that.
+    $writeTimeUtc = (Get-Item -LiteralPath $serverPath).LastWriteTimeUtc
+    $nowUtc = [DateTime]::UtcNow
+    $seenUtc = if ($writeTimeUtc -gt $nowUtc) { $nowUtc } else { $writeTimeUtc }
+    if ([string]::IsNullOrWhiteSpace($StampPath)) { return $seenUtc }
+    $key = [IO.Path]::GetFullPath($serverPath).ToLowerInvariant() + '|' + $writeTimeUtc.Ticks
+    try {
+        if (Test-Path -LiteralPath $StampPath -PathType Leaf) {
+            $saved = [IO.File]::ReadAllText($StampPath) | ConvertFrom-Json -ErrorAction Stop
+            if ([string]$saved.key -eq $key) { return [DateTime]::SpecifyKind([DateTime]::Parse([string]$saved.seenUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind), [DateTimeKind]::Utc) }
+        }
+        $stamp = [ordered]@{ key = $key; seenUtc = $seenUtc.ToString('o', [Globalization.CultureInfo]::InvariantCulture) } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($StampPath, $stamp, (New-Object Text.UTF8Encoding($false)))
+    }
+    catch {}
+    return $seenUtc
 }
 
 function Get-OutdatedStdioHostOwners {
-    # Client ids whose running stdio server started before the current server.js was written. 'unknown' marks a server whose client could not be identified.
+    # Client ids whose running stdio server started before the current server.js was installed. 'unknown' marks a server whose client could not be identified.
     $owners = @{}
     if (-not (Test-Path -LiteralPath $serverPath -PathType Leaf)) { return $owners }
     try {
-        $serverWriteTimeUtc = (Get-Item -LiteralPath $serverPath).LastWriteTimeUtc
+        $serverInstalledUtc = Get-ServerInstalledTimeUtc $script:serverStampPath
         $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
         $processesById = @{}
         foreach ($process in $processes) { $processesById[[int]$process.ProcessId] = $process }
@@ -386,7 +411,7 @@ function Get-OutdatedStdioHostOwners {
             if ([string]::IsNullOrWhiteSpace($commandLine) -or
                 $commandLine.IndexOf($serverPath, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
                 $commandLine.IndexOf('--stdio', [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-            if (([DateTime]$process.CreationDate).ToUniversalTime() -ge $serverWriteTimeUtc.AddSeconds(-2)) { continue }
+            if (([DateTime]$process.CreationDate).ToUniversalTime() -ge $serverInstalledUtc.AddSeconds(-2)) { continue }
             $owners[(Get-StdioHostOwner $process $processesById)] = $true
         }
     }

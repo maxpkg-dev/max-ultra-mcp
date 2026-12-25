@@ -18,7 +18,7 @@ LOCAL_CLIENTS = [("opencode", "OpenCode", "InstallOpenCode", "https://opencode.a
 # Strata and Orca have no settings Max Ultra MCP can write; their cards open the official page and the steps below.
 LOCAL_GUIDES = [("strata", "Strata", "", "https://github.com/niko1221/strata"), ("orca", "Orca", "", "https://orca.dev")]
 LOCAL_GUIDE = (
-    '<p style="margin-top:0">Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. OpenCode and T3 Code connect in one click; Strata and Orca use the steps below. Local clients get the <b>core</b> tool profile: about 20 listed tools, about 3,000 tokens of tool descriptions; the rest are found on demand. '
+    '<p style="margin-top:0">Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. OpenCode and T3 Code connect in one click; Strata and Orca use the steps below. Local clients get the <b>core</b> tool profile: about 20 listed tools, about 3,500 tokens of tool descriptions; the rest are found on demand. '
     'Give the model a context window of at least 32K tokens, or it cannot see the tools. A graphics card matters: without one, a 4B model can take several minutes per answer.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">1. Get a local model</p>'
     '<p style="margin-top:0"><b>Ollama:</b> install it from <a href="https://ollama.com/download/windows" style="color:@support_link">ollama.com</a>, then run '
@@ -26,10 +26,10 @@ LOCAL_GUIDE = (
     'In Ollama Settings set Context length to 32K or more.<br>'
     '<b>LM Studio:</b> download a Qwen3 model, set its context length to 32K or more, and start the local server in the Developer tab.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">2. OpenCode</p>'
-    '<p style="margin-top:0">Click <b>Connect to OpenCode</b> above. Start Ollama or LM Studio first: OpenCode finds them on this computer by itself. '
+    '<p style="margin-top:0">Click the <b>OpenCode</b> card above to connect it. Start Ollama or LM Studio first: OpenCode finds them on this computer by itself. '
     'Start <code style="font-family:Consolas">opencode</code>, type <code style="font-family:Consolas">/models</code>, pick the local model, then paste the Test prompt.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">3. T3 Code</p>'
-    '<p style="margin-top:0">Click <b>Connect to T3 Code</b> above. T3 Code passes its MCP servers to every agent it runs. '
+    '<p style="margin-top:0">Click the <b>T3 Code</b> card above to connect it. T3 Code passes its MCP servers to every agent it runs. '
     'T3 Code has no built-in model of its own: for a local model, enable OpenCode in T3 Code Settings &gt; Providers and pick the Ollama or LM Studio model there. '
     'Start a new agent session after connecting.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">4. Strata</p>'
@@ -723,8 +723,9 @@ class Onboarding(Window):
                 status_text = ("Checking..." if self.client.integration_action == "Status" else "Setting up...") if active else "Waiting..."
             status_label.setText(status_text)
             themes.set_style(status_label, "color:" + ("@disabled_text" if busy else COLORS["success"] if state == "configured" else COLORS["error"] if state in ("check_failed", "install_failed", "runtime_check_failed") else COLORS["warning"]))
-            button.setText(title)
-            button.setToolTip(title)
+            # Four cards share the row, so a card names only its client; the action is in its tooltip and the state below it.
+            button.setText(label)
+            button.setToolTip(title if title != label else "Refresh status for " + label)
             button.setEnabled(not busy and state in ("configured", "desktop_missing", "not_configured", "restart_required", "install_failed"))
         self.mode_button.setEnabled(not busy)
         blocks = ['<p>{}</p>'.format(html.escape(self.client.integration_message))]
