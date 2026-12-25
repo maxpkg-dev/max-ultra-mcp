@@ -9,7 +9,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createHash } = require("node:crypto");
-const html = fs.readFileSync(path.join(__dirname, "../docs/SUBMIT_SKILL.html"), "utf8");
+// An HTML parser turns CRLF and lone CR into LF before a browser hashes the inline script, so hash that text.
+const html = fs.readFileSync(path.join(__dirname, "../docs/SUBMIT_SKILL.html"), "utf8").replace(/\r\n?/g, "\n");
 const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
 const template = "To: info@example.invalid\n\nSubject: Fixture\nSecond line\n";
 async function scenario(mode) {
