@@ -31,7 +31,7 @@ Paste into **Short Description** on the Metadata page. 213 characters.
 Let an AI agent such as Codex or Claude Code work in your open 3ds Max: it creates and edits objects, sorts layers, checks materials, captures the viewport and starts renders from requests in plain language. Free.
 ```
 
-Every version upload replaces this field with the `description` of the package manifest. That value comes from `scripts/prepare-maxpkg.ps1` and still holds the old text, "Control already-open Autodesk 3ds Max instances from MCP-compatible AI clients." Put the approved text there before the next release, or the next upload brings the old text back.
+Every version upload replaces this field with the `description` of the package manifest. That value comes from `scripts/prepare-maxpkg.ps1`, which sets this same text. Change the two together, or the next upload brings the manifest text back to the page. The MaxPkg installer window shows the manifest text as well.
 
 ## Full description
 
