@@ -2,7 +2,7 @@
 
 Paste-ready page texts for the Max Ultra MCP 1.9.0 beta, written on 2026-12-25. This file is the repository copy of the page text. It is not part of the MZP: `maxpkg-files.txt` does not list it.
 
-Nothing here is on maxpkg.dev until the owner pastes it or approves the upload, except the four texts marked "already live". Every statement was checked against the 1.9.0 sources (`README.md`, `CHANGELOG.md`, `docs/V1.md`, `docs/MAXPKG.md`, `python/max_ultra`, `scripts`). The rules for these texts are in `skills/max-ultra-maxpkg-publishing/references/listing-content.md`.
+These texts went live on maxpkg.dev on 2026-12-25 with the owner's approval; "Applied on the live page" below says what was done. Every statement was checked against the 1.9.0 sources (`README.md`, `CHANGELOG.md`, `docs/V1.md`, `docs/MAXPKG.md`, `python/max_ultra`, `scripts`). The rules for these texts are in `skills/max-ultra-maxpkg-publishing/references/listing-content.md`.
 
 ## Package facts
 
@@ -31,13 +31,13 @@ Paste into **Short Description** on the Metadata page. 213 characters.
 Let an AI agent such as Codex or Claude Code work in your open 3ds Max: it creates and edits objects, sorts layers, checks materials, captures the viewport and starts renders from requests in plain language. Free.
 ```
 
-Every version upload replaces this field with the `description` of the package manifest. That value comes from `scripts/prepare-maxpkg.ps1` and still holds the old text, "Control already-open Autodesk 3ds Max instances from MCP-compatible AI clients." Put the approved text there before the next release, or the next upload brings the old text back.
+Every version upload replaces this field with the `description` of the package manifest. That value comes from `scripts/prepare-maxpkg.ps1`, which sets this same text. Change the two together, or the next upload brings the manifest text back to the page. The MaxPkg installer window shows the manifest text as well.
 
 ## Full description
 
 Paste into **Full Description** on the Metadata page, replacing the whole field. 795 words.
 
-The section **Before you install** is already live. It is the notice the MaxPkg Review audit asked for; its wording was checked against the code and must stay as it is.
+The section **Before you install** was on the page before this text. It is the notice the MaxPkg Review audit asked for; its wording was checked against the code and must stay as it is.
 
 ```markdown
 Max Ultra MCP lets an AI agent work inside your open Autodesk 3ds Max. You ask in plain language, and the agent creates and edits objects, sorts layers, checks materials, captures the viewport to check its own work, and starts renders. For example, write "Create a one-meter cube and show me the viewport": the agent finds your open 3ds Max, creates the cube and sends back a screenshot.
@@ -96,7 +96,7 @@ If the Codex or Claude Code command-line tool is missing, AI Client Setup can in
 
 ## Tags
 
-Set on the Metadata page, five at most. The page has only `mcp` today.
+Set on the Metadata page, five at most. The page had only `mcp` before.
 
 ```text
 AI
@@ -106,13 +106,13 @@ ChatGPT
 Claude Code
 ```
 
-`AI`, `mcp` and `automation` are already used in the catalog. `ChatGPT` and `Claude Code` are product names a visitor types in the search; check in the tag box whether the site already has them in another spelling.
+`AI`, `mcp` and `automation` were already used in the catalog. `ChatGPT` and `Claude Code` are product names a visitor types in the search; the site had no such tag in any spelling, so both were created on 2026-12-25.
 
 ## FAQ
 
-Eight items, in this order, on the FAQ page. The page has 20 today. Questions and answers are plain text.
+Eight visible items, in this order, on the FAQ page. Questions and answers are plain text. The note above each answer says how it differs from the page as it was before 2026-12-25, when it had 20 items.
 
-Items 2, 3 and 4 are already live. They carry the answers corrected after the MaxPkg Review audit; their wording was checked against the code and must stay as it is.
+Items 2, 3 and 4 were on the page before this text. They carry the answers corrected after the MaxPkg Review audit; their wording was checked against the code and must stay as it is.
 
 ### 1. Which versions of 3ds Max are supported?
 
@@ -178,9 +178,9 @@ New item:
 Outside the package folder, so updates keep them. Panel settings are in the MaxUltraMCP folder inside your 3ds Max user scripts folder. Custom skills and the activity log are in %LOCALAPPDATA%\3DGROUND\MaxUltraMCP. Uninstalling keeps your custom skills too. Automatic checks for new stable releases can be turned off in Settings.
 ```
 
-### Items to delete
+### Hidden items
 
-The description now covers what these thirteen answers said:
+The description now covers what these twelve older answers said. They are hidden on the FAQ page, not deleted: the dashboard keeps each one with a grey status dot, and the public page does not show them.
 
 - What is Max Ultra MCP?
 - What does MCP mean?
@@ -194,15 +194,18 @@ The description now covers what these thirteen answers said:
 - Can it control renders?
 - Can the AI inspect what it created?
 - Can I hide the main window?
-- Can Max Ultra MCP start automatically?
 
-## What changes on the live page
+A thirteenth, "Can Max Ultra MCP start automatically?", gave its place to item 8, because the page holds at most 20 items, hidden ones included. To delete a hidden item for good, click its remove button on the FAQ page and confirm the question the browser asks.
 
-1. Metadata: replace the Short Description, replace the Full Description, set the five tags. Wait for "Saved" after each field.
-2. FAQ: replace the answers of items 1 and 5, replace the question and answer of item 7, add item 8, delete the thirteen items listed above. Items 2, 3, 4 and 6 stay.
-3. Reload the public page and read it once: no "What's new in 1.5.1", no "Download release 1.5.1" link, no Thanks List, eight FAQ items.
+## Applied on the live page
 
-Name, category, license, links, cover, screenshots and videos are not changed by this file.
+Done on 2026-12-25 in the developer dashboard:
+
+1. Metadata: the Short Description and the Full Description were replaced, and the five tags were set.
+2. FAQ: the answers of items 1 and 5 were replaced, "Do I need to install Node.js?" was rewritten into item 7, "Can Max Ultra MCP start automatically?" was rewritten into item 8, the eight items were dragged into the order above, and the twelve older items were hidden. Items 2, 3, 4 and 6 were not edited.
+3. The public page was read afterwards: no "What's new in 1.5.1", no "Download release 1.5.1" link, no Thanks List, eight FAQ items in the order above, five tags.
+
+Name, category, license, links, cover, screenshots and videos were not changed.
 
 ## After the next release
 
