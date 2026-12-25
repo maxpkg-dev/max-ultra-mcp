@@ -139,6 +139,7 @@ scripts/agent-integration.ps1
 scripts/local-clients-integration.ps1
 scripts/antigravity-integration.ps1
 core/antigravity-config.js
+core/client-entry-removal.js
 docs/ANTIGRAVITY.md
 scripts/update-manager.ps1
 scripts/project-version.ps1

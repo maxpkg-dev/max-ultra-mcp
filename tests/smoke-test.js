@@ -925,6 +925,16 @@ async function runSmokeTest() {
     assert.match(maxPkgUninstallSource, /Close ChatGPT Desktop, Codex, and Claude Code/);
     assert.match(maxPkgUninstallSource, /\[Console\]::Error\.WriteLine\(\$_\.Exception\.Message\)/);
     assert.match(maxPkgUninstallSource, /\[Regex\]::IsMatch\(\[string\]\$currentProcess\.CommandLine, \$escapedServerPath/);
+    // Cleanup outside the package: the autostart entry needs the Max startup folder from the hook, and the settings
+    // helper must ship in the package, or uninstall silently leaves both behind.
+    assert.match(maxPkgUninstallSource, /-cne '-- Max Ultra MCP owned startup entry\.'/);
+    assert.match(maxPkgUninstallSource, /try \{ Remove-OwnedAutostartEntry \$StartupScriptsPath \} catch \{\}/);
+    assert.match(maxPkgUninstallSource, /try \{ Remove-OwnedSettingsEntries \$UserProfilePath \$ConfigHomePath \} catch \{\}/);
+    assert.match(fs.readFileSync(path.join(PROJECT_ROOT, "scripts", "maxpkg-uninstall.py"), "utf8"), /getDir\(pymxs\.runtime\.Name\("userStartupScripts"\)\)[\s\S]*"-StartupScriptsPath", startup/);
+    assert.match(fs.readFileSync(path.join(PROJECT_ROOT, "python", "max_ultra", "client.py"), "utf8"), /'-- Max Ultra MCP owned startup entry\.\\nfileIn @"' \+ script \+ '" quiet: true\\n'/);
+    for (const cleanupFile of ["core/client-entry-removal.js", "scripts/maxpkg-uninstall.ps1", "scripts/maxpkg-uninstall.py"]) {
+      assert.ok(maxPkgFilesSource.split(/\r?\n/).includes(cleanupFile), `Uninstall cleanup file is missing from the package: ${cleanupFile}`);
+    }
     assert.match(maxPkgIconSource, /<svg\b/i);
     assert.doesNotMatch(maxPkgIconSource, /<script\b|javascript:|onload\s*=|onclick\s*=|onerror\s*=|<foreignObject\b/i);
 

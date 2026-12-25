@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: Uninstalling through MaxPkg no longer leaves the Autostart with 3ds Max entry behind. It used to stay in the 3ds Max startup folder and point at a file that was gone.
+- Fixed: Uninstalling also removes the Max Ultra MCP server from Antigravity, T3 Code and OpenCode, which kept an entry for a server that no longer existed. Only the entry of the removed installation is taken out; other servers and settings in those files stay exactly as they were.
+
 ## 1.9.0 - 2026-12-24
 
 - Added: Chat in the Max Ultra MCP panel. A Log and Chat switch at the top of the panel chooses between the activity log and a chat with the AI agent you already use, so no separate agent window is needed. Claude Code runs in the background with your own sign-in and reaches 3ds Max through the Max Ultra MCP tools it is connected to; it may use only those tools. Replies stream in as they are written and show Markdown: bold, lists, tables, links in the theme color, and code blocks with highlighting in the theme colors and a Copy action. Each tool call appears as one compact line with its state. Stop ends the agent and the MCP server it started, New Chat starts over, and the conversation is kept until 3ds Max closes. A missing client, a client that is not signed in or not connected to Max Ultra MCP gets a clear message in the chat, where AI Client Setup is a link that opens that window on the right page. An empty chat offers four suggestions: Check the scene and Find missing textures only read the scene and start at once; Sort objects into layers and Remove empty layers first say what will change and wait for Yes. The panel remembers the last mode and agent after a restart. The message box sits inside the chat and grows with its text; Enter sends, Shift+Enter starts a new line. Codex and OpenCode can be chosen in the same list; their adapters are tested with recorded output only.

@@ -86,7 +86,8 @@ The Python client revalidates a pending package and its SHA-256 on the next expl
 - Imported skills and their durable registry live separately in `%LOCALAPPDATA%\3DGROUND\MaxUltraMCP\user-skills`. Neither updates nor standard uninstall delete this store. Native discovery adapters contain only metadata and a reference to this store; they are removed by the explicit Skills manager Delete action. User source folders and client configurations are never bundled or rewritten. The package includes the manager code, original book icon, creation prompt, and standalone HTML help/submission pages.
 - Folder selection uses the Qt file dialog; the legacy C# folder-picker source is no longer shipped.
 - The standard MaxPkg installer and uninstaller own package files, generated macros, toolbar metadata, and the installed SVG icon.
-- The focused custom uninstall hook unregisters the named MCP server through available official client CLIs and stops only Node processes whose command line contains the exact installed `core\server.js` path. MaxPkg then removes the package directory.
+- The focused custom uninstall hook unregisters the named MCP server through the available Codex and Claude Code CLIs and stops only Node processes whose command line contains the exact installed `core\server.js` path. MaxPkg then removes the package directory.
+- The same hook removes what the package wrote outside its folder. It deletes the **Autostart with 3ds Max** entry `3DGROUND-Max-Ultra-MCP-Autostart.ms` from the Max `userStartupScripts` folder when the file begins with the product's own line; an entry that starts another existing copy, such as a source checkout, stays. It also removes the `max-ultra-mcp` server from the Antigravity settings (`%USERPROFILE%\.gemini\config\mcp_config.json`), the T3 Code settings (`%USERPROFILE%\.t3\userdata\settings.json`) and the global OpenCode configuration (`opencode.json`, `opencode.jsonc` or `config.json` in `%USERPROFILE%\.config\opencode`, or in `%XDG_CONFIG_HOME%\opencode` when that variable is set). These three clients have no command that removes a server, so `core\client-entry-removal.js` cuts the entry out of the file text and leaves every other byte, comment and setting as it was. An entry is removed only when it starts the `core\server.js` of this exact installation. A missing, damaged, locked or changed file is skipped and never fails the uninstall. The backups that **Connect** left beside those settings files are kept.
 
 Close ChatGPT Desktop, Codex, Claude Code, and 3ds Max before uninstalling when practical. This prevents an AI client from immediately restarting its configured STDIO process while cleanup is running.
 
@@ -103,7 +104,7 @@ The production allowlist includes Python modules, editable theme JSON, original 
 - `max-package/icon.svg` is the reviewed square package icon used by MaxPkg Packager.
 - `scripts/prepare-maxpkg.ps1` creates the machine-local `max-package/project.ini` and `max-package/changelog.ini` with absolute source paths.
 - `scripts/sync-maxpkg-tooling.ps1` provides reproducible MaxPkg tooling.
-- `scripts/maxpkg-uninstall.ms` and `scripts/maxpkg-uninstall.ps1` implement focused package-specific cleanup.
+- `scripts/maxpkg-uninstall.ms`, `scripts/maxpkg-uninstall.py`, `scripts/maxpkg-uninstall.ps1` and `core/client-entry-removal.js` implement focused package-specific cleanup.
 
 Do not add test runners, mocks, source archives, logs, control tokens, ownership records, client configuration files, or developer-machine paths to the package file list.
 

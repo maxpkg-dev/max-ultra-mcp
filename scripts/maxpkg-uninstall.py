@@ -14,6 +14,15 @@ if anchor and getattr(anchor, "client", None):
     anchor.client.close(reload=True)
 helper = root / "scripts/maxpkg-uninstall.ps1"
 host = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-completed = subprocess.run([str(host), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-PackageRoot", str(root)], cwd=str(helper.parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+command = [str(host), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-PackageRoot", str(root)]
+# Only the running Max knows its startup folder, where "Autostart with 3ds Max" keeps its entry.
+try:
+    import pymxs
+    startup = str(pymxs.runtime.getDir(pymxs.runtime.Name("userStartupScripts"))).rstrip("\\/")
+except Exception:
+    startup = ""
+if startup:
+    command += ["-StartupScriptsPath", startup]
+completed = subprocess.run(command, cwd=str(helper.parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
 if completed.returncode:
     raise RuntimeError("Max Ultra MCP uninstall cleanup failed: " + completed.stderr.decode("utf-8", errors="replace"))

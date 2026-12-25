@@ -1,10 +1,16 @@
-# Removes AI-client registrations and stops only Node processes launched from this package.
+# Removes AI-client registrations and the owned autostart entry, and stops only Node processes launched from this package.
 # Copyright (c) 2026 Lukianenko Vasyl
 # Project website: https://3dground.net
 # Developed by Lukianenko Vasyl
 
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][string]$PackageRoot)
+param(
+    [Parameter(Mandatory = $true)][string]$PackageRoot,
+    # The 3ds Max userStartupScripts folder; the uninstall hook reads it from the running Max.
+    [string]$StartupScriptsPath = '',
+    [string]$UserProfilePath = $env:USERPROFILE,
+    [string]$ConfigHomePath = $env:XDG_CONFIG_HOME
+)
 
 $ErrorActionPreference = 'Stop'
 trap {
@@ -20,6 +26,62 @@ if (-not $serverPath.StartsWith($resolvedPackageRoot, [StringComparison]::Ordina
     -not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw 'The supplied folder is not an installed Max Ultra MCP package.'
 }
+
+# Deletes the "Autostart with 3ds Max" entry, which would otherwise run a missing file at every Max start.
+# A file without the product's first line is not ours. An entry that starts another existing copy of the product,
+# such as a source checkout, belongs to that copy and stays.
+function Remove-OwnedAutostartEntry([string]$StartupFolder) {
+    if ([string]::IsNullOrWhiteSpace($StartupFolder)) { return }
+    $entryPath = Join-Path $StartupFolder '3DGROUND-Max-Ultra-MCP-Autostart.ms'
+    if (-not (Test-Path -LiteralPath $entryPath -PathType Leaf)) { return }
+    if ((Get-Item -LiteralPath $entryPath).Length -gt 65536) { return }
+    $entryLines = @([IO.File]::ReadAllLines($entryPath))
+    if ($entryLines.Count -eq 0 -or $entryLines[0].TrimEnd() -cne '-- Max Ultra MCP owned startup entry.') { return }
+    if ($entryLines.Count -gt 1 -and $entryLines[1] -match '^fileIn @"(.+)" quiet: true\s*$') {
+        $startedScript = $Matches[1]
+        $insidePackage = $false
+        try {
+            $packagePrefix = $resolvedPackageRoot.TrimEnd('\') + '\'
+            $insidePackage = [IO.Path]::GetFullPath($startedScript).StartsWith($packagePrefix, [StringComparison]::OrdinalIgnoreCase)
+        } catch {}
+        if (-not $insidePackage -and (Test-Path -LiteralPath $startedScript -PathType Leaf)) { return }
+    }
+    Remove-Item -LiteralPath $entryPath -Force
+}
+
+# Antigravity, T3 Code and OpenCode keep their servers in settings files and offer no command that removes one.
+# The bundled helper cuts out only the entry that starts this installation and leaves the rest of each file as it was.
+function Remove-OwnedSettingsEntries([string]$ProfileFolder, [string]$ConfigHome) {
+    if ([string]::IsNullOrWhiteSpace($ProfileFolder) -or -not [IO.Path]::IsPathRooted($ProfileFolder)) { return }
+    $helperPath = Join-Path $resolvedPackageRoot 'core\client-entry-removal.js'
+    $nodePath = Join-Path $resolvedPackageRoot 'runtime\win-x64\node.exe'
+    if (-not (Test-Path -LiteralPath $nodePath -PathType Leaf)) {
+        $nodeCommand = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $nodePath = if ($nodeCommand) { $nodeCommand.Source } else { '' }
+    }
+    if ([string]::IsNullOrWhiteSpace($nodePath) -or -not (Test-Path -LiteralPath $helperPath -PathType Leaf)) { return }
+    $helperArguments = @($helperPath, '--package-root', $resolvedPackageRoot, '--user-profile', [IO.Path]::GetFullPath($ProfileFolder))
+    if (-not [string]::IsNullOrWhiteSpace($ConfigHome) -and [IO.Path]::IsPathRooted($ConfigHome)) {
+        $helperArguments += @('--config-home', [IO.Path]::GetFullPath($ConfigHome))
+    }
+    $startInfo = New-Object Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $nodePath
+    # Windows paths cannot contain a quote; a trailing backslash would escape the closing one.
+    $startInfo.Arguments = (@($helperArguments | ForEach-Object { '"' + $_.TrimEnd('\') + '"' }) -join ' ')
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $helperProcess = [Diagnostics.Process]::Start($startInfo)
+    if ($null -eq $helperProcess) { return }
+    try {
+        if (-not $helperProcess.WaitForExit(10000)) { $helperProcess.Kill() }
+    } finally {
+        $helperProcess.Dispose()
+    }
+}
+
+# Cleanup outside the package is best effort: a locked, damaged or missing file must never block the uninstall.
+try { Remove-OwnedAutostartEntry $StartupScriptsPath } catch {}
+try { Remove-OwnedSettingsEntries $UserProfilePath $ConfigHomePath } catch {}
 
 function Resolve-ClientCommandPath([string]$ClientId, [string]$ExecutableName) {
     $clientCommand = Get-Command $ExecutableName -ErrorAction SilentlyContinue | Select-Object -First 1
