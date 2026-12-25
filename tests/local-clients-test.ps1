@@ -90,7 +90,39 @@ try {
     [IO.File]::WriteAllText($settingsPath, '{ not json')
     $t3Code = Read-Section (Invoke-Helper @('-Action', 'Status')) 't3code'
     Assert-Local ($t3Code.state -eq 'check_failed') "Broken T3 Code settings were not reported: $($t3Code.state)"
-    Write-Output 'Local client setup tests passed: OpenCode CLI registration, T3 Code settings with backup, turned-off and broken settings (isolated profile).'
+    # OpenCode is found where its installers put it, even when the PATH of 3ds Max does not list it yet.
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repositoryRoot 'scripts\local-clients-integration.ps1'), [ref]$tokens, [ref]$errors)
+    Assert-Local ($errors.Count -eq 0) 'Local client helper syntax failed.'
+    foreach ($definition in $ast.FindAll({param($entry) $entry -is [Management.Automation.Language.FunctionDefinitionAst]}, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
+    function Resolve-ClientCommandPath([string]$ClientId, [string]$ExecutableName) { return $null }
+    $saved = @{ USERPROFILE = $env:USERPROFILE; APPDATA = $env:APPDATA; LOCALAPPDATA = $env:LOCALAPPDATA; ProgramFiles = $env:ProgramFiles }
+    try {
+        $locateRoot = Join-Path $fixtureRoot 'Locate User'
+        $env:USERPROFILE = $locateRoot; $env:APPDATA = Join-Path $locateRoot 'Roaming'; $env:LOCALAPPDATA = Join-Path $locateRoot 'Local'; $env:ProgramFiles = Join-Path $locateRoot 'Program Files'
+        foreach ($folder in @($env:APPDATA, $env:LOCALAPPDATA, $env:ProgramFiles)) { [void][IO.Directory]::CreateDirectory($folder) }
+        Assert-Local ($null -eq (Resolve-OpenCodeCommandPath)) 'OpenCode was found where it is not installed.'
+        # The desktop app: only its CLI sidecar is used, never the program that opens a window.
+        $desktop = Join-Path $env:LOCALAPPDATA 'Programs\OpenCode'
+        [void][IO.Directory]::CreateDirectory($desktop)
+        [IO.File]::WriteAllText((Join-Path $desktop 'OpenCode.exe'), '')
+        Assert-Local ($null -eq (Resolve-OpenCodeCommandPath)) 'The OpenCode desktop program was taken for its CLI.'
+        $sidecar = Join-Path $desktop 'opencode-cli.exe'
+        [IO.File]::WriteAllText($sidecar, '')
+        Assert-Local ((Resolve-OpenCodeCommandPath) -eq $sidecar) "The desktop app CLI was not found: $(Resolve-OpenCodeCommandPath)"
+        # A CLI install wins over the desktop sidecar.
+        $installed = Join-Path $env:USERPROFILE '.opencode\bin\opencode.exe'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $installed))
+        [IO.File]::WriteAllText($installed, '')
+        Assert-Local ((Resolve-OpenCodeCommandPath) -eq $installed) "The install script location was not found: $(Resolve-OpenCodeCommandPath)"
+        Remove-Item -LiteralPath $installed
+        $npm = Join-Path $env:APPDATA 'npm\opencode.cmd'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $npm))
+        [IO.File]::WriteAllText($npm, '')
+        Assert-Local ((Resolve-OpenCodeCommandPath) -eq $npm) "The npm install was not found: $(Resolve-OpenCodeCommandPath)"
+    }
+    finally { foreach ($key in $saved.Keys) { Set-Item -Path ('env:' + $key) -Value $saved[$key] } }
+    Write-Output 'Local client setup tests passed: OpenCode CLI registration and install places, T3 Code settings with backup, turned-off and broken settings (isolated profile).'
 }
 finally {
     Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue

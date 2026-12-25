@@ -21,10 +21,33 @@ function Get-LocalServerArguments([string]$ServerPath, [int]$Port) {
 }
 
 $openCodeInstallUrl = 'https://opencode.ai/download'
-$openCodeInstructions = 'Install OpenCode from opencode.ai, then refresh status and click Connect to OpenCode. For a local model, start Ollama or LM Studio first: OpenCode finds them on this computer by itself. Pick the model in OpenCode with /models.'
+$openCodeInstructions = 'Install OpenCode from opencode.ai, then refresh status and click the OpenCode card to connect it. For a local model, start Ollama or LM Studio first: OpenCode finds them on this computer by itself. Pick the model in OpenCode with /models.'
+
+function Resolve-OpenCodeCommandPath {
+    # OpenCode installs in many ways, and 3ds Max keeps the PATH it started with, so the usual install places are checked too.
+    # The desktop app from opencode.ai/download carries the CLI as a sidecar (opencode-cli.exe) next to its own program.
+    $found = Resolve-ClientCommandPath 'opencode' 'opencode'
+    if ($found) { return $found }
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($env:USERPROFILE) { foreach ($relative in @('.opencode\bin\opencode.exe', '.bun\bin\opencode.exe', 'scoop\shims\opencode.exe')) { $candidates.Add((Join-Path $env:USERPROFILE $relative)) } }
+    if ($env:APPDATA) { foreach ($relative in @('npm\opencode.cmd', 'npm\opencode.exe', 'npm\opencode.ps1')) { $candidates.Add((Join-Path $env:APPDATA $relative)) } }
+    if ($env:LOCALAPPDATA) {
+        foreach ($relative in @('pnpm\opencode.exe', 'pnpm\opencode.cmd', 'mise\shims\opencode.exe', 'mise\shims\opencode.cmd', 'Microsoft\WinGet\Links\opencode.exe')) { $candidates.Add((Join-Path $env:LOCALAPPDATA $relative)) }
+    }
+    foreach ($candidate in $candidates) { if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate } }
+    $desktopRoots = @($env:LOCALAPPDATA, $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs' }), $env:ProgramFiles) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
+    foreach ($root in $desktopRoots) {
+        foreach ($folder in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(?i)opencode' })) {
+            # Only the sidecar name is taken: the desktop program itself may also be named OpenCode.exe and would open a window.
+            $sidecar = Get-ChildItem -LiteralPath $folder.FullName -Filter 'opencode-cli*.exe' -File -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($sidecar) { return $sidecar.FullName }
+        }
+    }
+    return $null
+}
 
 function Get-OpenCodeStatus([DateTime]$DeadlineUtc, [int]$TimeoutMilliseconds = $clientCommandTimeoutMilliseconds) {
-    $commandPath = Resolve-ClientCommandPath 'opencode' 'opencode'
+    $commandPath = Resolve-OpenCodeCommandPath
     if (-not $commandPath) {
         return New-LocalClientStatus 'desktop_missing' 'OpenCode was not found. Install it, then refresh status.' $openCodeInstallUrl $openCodeInstructions
     }
@@ -36,7 +59,7 @@ function Get-OpenCodeStatus([DateTime]$DeadlineUtc, [int]$TimeoutMilliseconds = 
     }
     $line = @([string]$listProbe.Output -split "`r?`n" | Where-Object { $_ -match '(?i)(^|[\s\u2713\u2717*-])max-ultra-mcp(\s|$)' } | Select-Object -First 1)
     if ($line.Count -eq 0) {
-        $status = New-LocalClientStatus 'not_configured' 'Installed. Click Connect to OpenCode.' $openCodeInstallUrl $openCodeInstructions
+        $status = New-LocalClientStatus 'not_configured' 'Installed. Click the OpenCode card to connect it.' $openCodeInstallUrl $openCodeInstructions
     }
     elseif (Test-StdioHostRestartRequired 'opencode') {
         $status = New-LocalClientStatus 'restart_required' 'Connected, but OpenCode still runs the previous Max Ultra MCP server. Restart OpenCode.' $openCodeInstallUrl $openCodeInstructions
@@ -96,7 +119,7 @@ function Get-T3CodeStatus([string]$NodePath, [string]$UserProfilePath = $env:USE
     if (-not (Test-T3CodeInstalled $UserProfilePath $LocalAppDataPath)) {
         return New-LocalClientStatus 'desktop_missing' 'T3 Code was not found. Install it and open it once, then refresh status.' $t3CodeInstallUrl $t3CodeInstructions
     }
-    $status = New-LocalClientStatus 'not_configured' 'Installed. Click Connect to T3 Code.' $t3CodeInstallUrl $t3CodeInstructions
+    $status = New-LocalClientStatus 'not_configured' 'Installed. Click the T3 Code card to connect it.' $t3CodeInstallUrl $t3CodeInstructions
     $status.configPath = $configPath
     try {
         if (-not $configPath -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return $status }
@@ -108,7 +131,7 @@ function Get-T3CodeStatus([string]$NodePath, [string]$UserProfilePath = $env:USE
         $servers = Get-AntigravityProperty $config 'mcpServers'
         $entry = Get-AntigravityProperty $servers 'max-ultra-mcp'
         if ($null -eq $entry) { return $status }
-        $status.detail = 'Saved settings need updating. Click Connect to T3 Code.'
+        $status.detail = 'Saved settings need updating. Click the T3 Code card to connect it again.'
         if ((Get-AntigravityProperty $entry 'enabled' $true) -eq $false) { $status.detail = 'The server is turned off in T3 Code Settings > Tools. Turn it on and refresh.'; return $status }
         $command = [string](Get-AntigravityProperty $entry 'command' '')
         $actual = @(Get-AntigravityProperty $entry 'args' @() | ForEach-Object { [string]$_ })
@@ -118,7 +141,7 @@ function Get-T3CodeStatus([string]$NodePath, [string]$UserProfilePath = $env:USE
         for ($index = 1; $index -lt $expected.Count; $index++) { if ($actual[$index] -cne $expected[$index]) { return $status } }
         if (Test-StdioHostRestartRequired 't3code') {
             $status.state = 'restart_required'; $status.configured = 'true'
-            $status.detail = 'Settings match, but a T3 Code agent still runs the previous Max Ultra MCP server. Start a new agent session.'
+            $status.detail = 'Settings match, but T3 Code still runs the previous Max Ultra MCP server. Quit T3 Code completely and open it again.'
             return $status
         }
         $status.state = 'configured'; $status.configured = 'true'
