@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.9.1 - 2026-12-25
+
 - Fixed: T3 Code no longer shows "Restart required" for good. A server started by an agent inside T3 Code now counts as T3 Code's, so quitting and reopening T3 Code clears the message, and the card asks for that instead of a new agent session. "Restart required" also no longer sticks for hours on computers in a time zone west of where the package was built: the install time of a new build is taken from when Max Ultra MCP first sees it, not from the file date stored in the MZP.
 - Fixed: OpenCode is found after any usual install without restarting 3ds Max: the desktop app from opencode.ai (its built-in CLI), the install script, npm, pnpm, bun, mise, scoop and WinGet.
 - Fixed: The OpenCode and T3 Code cards in Use Local Models no longer cut their captions to "Download Open…" or "Connect to T3 C…". A card shows the client name, its state below, and the action in its tooltip.
