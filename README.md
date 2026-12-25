@@ -189,6 +189,9 @@ For detailed endpoint recovery and panel behavior, see [docs/README.md](docs/REA
 - Scene mutations are serialized through the Max main-thread queue.
 - UI Automation rejects every HWND not owned by the selected `3dsmax.exe` process.
 - Arbitrary MaxScript is intentionally powerful and is annotated as a destructive, open-world operation for client approval.
+- The chat in the panel runs the agent without a question for each action: Claude Code in its automatic permission mode (`--permission-mode auto`) with the Max Ultra MCP tools allowed in advance, Codex with automatic review of its approval requests (`--approve-for-me`, `--approvals-reviewer auto-review`). Use the agent's own app when you want to confirm every step.
+- Installing a missing Codex or Claude Code CLI from AI Client Setup asks for confirmation, then downloads the vendor's own installer script and runs it in PowerShell (`https://chatgpt.com/codex/install.ps1`, `https://claude.ai/install.ps1`). Status checks and **Connect** never run an installer.
+- Codex, Claude Code and OpenCode are registered through their own CLIs. Antigravity and T3 Code have no such command, so **Connect** edits their settings file: it backs the file up and changes only the Max Ultra MCP entry. Uninstalling through MaxPkg removes the Max Ultra MCP entries and the **Autostart with 3ds Max** entry again; see [package lifecycle](docs/MAXPKG.md#package-lifecycle).
 - Unknown renderer APIs return explicit unsupported errors instead of reporting false success.
 - Native code is never required for normal operation. Any future managed or native helper must be package-local, optional, and covered by a Node.js/MaxScript fallback.
 
