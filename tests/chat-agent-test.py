@@ -207,6 +207,35 @@ class AdapterTests(unittest.TestCase):
         finally:
             shutil.rmtree(str(folder), ignore_errors=True)
 
+    def test_saved_sessions_are_found_in_the_agents_own_folders(self):
+        folder = Path(tempfile.mkdtemp())
+        saved = {name: os.environ.get(name) for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+        try:
+            os.environ["CLAUDE_CONFIG_DIR"] = str(folder / "claude")
+            os.environ["CODEX_HOME"] = str(folder / "codex")
+            self.assertIsNone(ClaudeCode.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            self.assertIsNone(Codex.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            (folder / "claude" / "projects" / "C--work").mkdir(parents=True)
+            (folder / "claude" / "projects" / "C--work" / "0f6e2c1a-1111-2222-3333-444455556666.jsonl").write_text("{}", encoding="utf-8")
+            day = folder / "codex" / "sessions" / "2026" / "12" / "24"
+            day.mkdir(parents=True)
+            (day / "rollout-2026-12-24T10-00-00-0f6e2c1a-1111-2222-3333-444455556666.jsonl").write_text("{}", encoding="utf-8")
+            self.assertTrue(ClaudeCode.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            self.assertTrue(Codex.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            self.assertFalse(ClaudeCode.session_exists("99999999-1111-2222-3333-444455556666"))
+            self.assertFalse(Codex.session_exists("99999999-1111-2222-3333-444455556666"))
+            self.assertFalse(ClaudeCode.session_exists("../escape"))
+            self.assertIsNone(OpenCode.session_exists("ses_abc123456"))
+            self.assertTrue(ClaudeCode.resume_failed("No conversation found with session ID: abc"))
+            self.assertFalse(ClaudeCode.resume_failed("Rate limit reached"))
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            shutil.rmtree(str(folder), ignore_errors=True)
+
     def test_opencode_events(self):
         adapter = OpenCode()
         lines = [{"type": "step_start", "sessionID": "ses_1", "part": {}},

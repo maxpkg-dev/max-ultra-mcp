@@ -73,7 +73,8 @@ def run():
     journal = Journal(folder / "journal.sqlite3")
     saved = {}
     callback = lambda *args, **kwargs: None
-    settings = types.SimpleNamespace(get=lambda section, key, default="": default, boolean=lambda section, key, default=False: default)
+    settings = types.SimpleNamespace(get=lambda section, key, default="": saved.get(section, {}).get(key, default) if key == "current" else default,
+                                     boolean=lambda section, key, default=False: default)
     client = types.SimpleNamespace(root=ROOT, version="Qt preview", journal=journal, status="ok", disposed=True, integration=None,
         ai_status=lambda: ("Claude Code | MCP Ready", "ready"), refresh_agents=callback, donate=callback, show_onboarding=callback,
         reconnect=callback, reconnect_and_refresh=callback, close=callback, show_skills=callback, show_settings=callback, show_about=callback,
@@ -88,6 +89,11 @@ def run():
     client.show_onboarding = lambda: opened.append("local" if view.client_id == "opencode" else "cloud")
     original_run, original_find = chat.AgentRun, chat.find_executable
     chat.AgentRun = ScriptedRun
+    # Tests never look at the real agents' session folders.
+    unknown_session = classmethod(lambda cls, session: None)
+    original_exists = {adapter: adapter.__dict__.get("session_exists") for adapter in chat.ADAPTERS}
+    for adapter in chat.ADAPTERS:
+        adapter.session_exists = unknown_session
     try:
         panel = Panel(client, None)
         panel.resize(760, 860)
@@ -234,7 +240,8 @@ def run():
         # The conversation survives a restart: a new chat view shows it and resumes the same agent session.
         saved_session = view.session
         saved_count = len(view.messages)
-        assert saved_count and (folder / "chat" / "history.json").is_file()
+        assert saved_count and view.chat_id and (folder / "chat" / "chats" / (view.chat_id + ".json")).is_file()
+        assert not (folder / "chat" / "history.json").exists() and saved["chat"]["current"] == view.chat_id
         restored = chat.ChatView(client, None)
         assert len(restored.messages) == saved_count and restored.session == saved_session and not restored.empty.isVisible()
         assert any(isinstance(widget, chat.AssistantMessage) and "Table" in widget.plain_text() for widget in restored.messages)
@@ -242,8 +249,97 @@ def run():
         assert any("tokens" in widget.stats_text() for widget in restored.messages if isinstance(widget, chat.AssistantMessage))
         assert any(clock.text().endswith(" s") for widget in restored.messages if isinstance(widget, chat.AssistantMessage)
                    for part in widget.parts if isinstance(part, chat.ToolSteps) for clock in part.clocks.values())
+        assert restored.chat_id == view.chat_id
         restored.dispose()
         restored.deleteLater()
+        # New Chat keeps the old chat in History; a click there reopens it and the next message resumes its session.
+        first_id = view.chat_id
+        assert len(view.store.entries()) >= 1
+        # The earlier parts of this test left more saved chats; keep only this one.
+        for entry in view.store.entries():
+            if entry["id"] != first_id:
+                view.store.delete(entry["id"])
+        assert len(view.store.entries()) == 1
+        view.new_chat()
+        assert view.chat_id == "" and not view.messages and len(view.store.entries()) == 1 and saved["chat"]["current"] == ""
+        view.input.setPlainText("Make a chair\nwith four legs")
+        view.send_or_stop()
+        pump(application, view)
+        second_id = view.chat_id
+        assert second_id and second_id != first_id and [entry["id"] for entry in view.store.entries()] == [second_id, first_id]
+        assert view.store.entries()[0]["title"] == "Make a chair" and view.store.entries()[0]["client"] == "claudeCode"
+        view.show_history()
+        application.processEvents()
+        popup = view.history_popup
+        assert popup.isVisible() and [row.entry["id"] for row in popup.rows] == [second_id, first_id]
+        assert popup.rows[0].property("current") is True and popup.rows[1].property("current") is False
+        assert popup.width() <= view.field.width() and "Claude Code" in popup.rows[0].meta.text() and popup.count.text() == "2 chats"
+        assert not popup.search.isVisible() and not popup.rows[0].delete.isVisible()
+        popup.choose(first_id)
+        application.processEvents()
+        assert not popup.isVisible() and view.chat_id == first_id and len(view.messages) == saved_count
+        assert view.session == saved_session and not view.read_only and not view.resume_bar.isVisible() and saved["chat"]["current"] == first_id
+        count = len(ScriptedRun.started)
+        view.input.setPlainText("Continue")
+        view.send_or_stop()
+        pump(application, view)
+        assert ScriptedRun.started[count][1] == saved_session and view.store.entries()[0]["id"] == first_id
+        popup.show_for(view.history_button)
+        popup.search.setText("chair")
+        assert [row.entry["id"] for row in popup.rows] == [second_id]
+        popup.search.setText("nothing like this")
+        assert not popup.rows and popup.empty.isVisible() and "match" in popup.empty.text()
+        popup.hide()
+        # A chat whose agent session is gone stays readable and goes on in a new chat that gets it as context.
+        chat.adapter_for("claudeCode").session_exists = classmethod(lambda cls, session: False)
+        view.open_chat(second_id)
+        assert view.read_only and view.resume_bar.isVisible() and not view.input.isEnabled() and not view.send_button.isEnabled()
+        assert "no longer has this conversation" in view.resume_label.text()
+        chat.adapter_for("claudeCode").session_exists = unknown_session
+        view.resume_button.click()
+        assert not view.read_only and view.chat_id == "" and view.session == "" and "Make a chair" in view.context_note
+        view.input.setPlainText("Go on")
+        view.send_or_stop()
+        pump(application, view)
+        prompt, session, _ = ScriptedRun.started[-1]
+        assert "Earlier conversation" in prompt and "Make a chair" in prompt and session == "" and view.context_note == ""
+        third_id = view.chat_id
+        assert len(view.store.entries()) == 3 and view.store.entries()[0]["id"] == third_id
+        # Delete asks first inside the list and says the agents keep their own sessions; Keep cancels.
+        popup.show_for(view.history_button)
+        row = [row for row in popup.rows if row.entry["id"] == second_id][0]
+        popup.ask_delete(row.entry)
+        assert popup.confirm.isVisible() and "keep their own sessions" in popup.confirm_text.text() and "Make a chair" in popup.confirm_text.text()
+        popup.keep_button.click()
+        assert not popup.confirm.isVisible() and len(view.store.entries()) == 3
+        popup.ask_delete(row.entry)
+        popup.delete_button.click()
+        assert second_id not in [entry["id"] for entry in view.store.entries()] and not (folder / "chat" / "chats" / (second_id + ".json")).exists()
+        assert view.chat_id == third_id and len(popup.rows) == 2
+        # Deleting the open chat empties the view; Clear History removes every chat after its own confirmation.
+        popup.ask_delete([row for row in popup.rows if row.entry["id"] == third_id][0].entry)
+        popup.delete_button.click()
+        assert view.chat_id == "" and not view.messages and view.empty.isVisible()
+        popup.ask_delete(None)
+        assert popup.delete_button.text() == "Delete All" and "Delete all 1 chat " in popup.confirm_text.text()
+        popup.delete_button.click()
+        assert view.store.entries() == [] and not list((folder / "chat" / "chats").glob("*.json")) and popup.empty.isVisible()
+        assert not popup.clear_button.isVisible() and "No saved chats" in popup.empty.text()
+        popup.hide()
+        # History keeps the newest chats up to its limit, and a 1.9 conversation becomes the first saved chat.
+        limited = chat.ChatStore(folder / "limited", limit=3)
+        for number in range(5):
+            limited.save({"client": "openai", "session": "", "messages": [{"role": "user", "text": "Task %d" % number}]})
+        assert [entry["title"] for entry in limited.entries()] == ["Task 4", "Task 3", "Task 2"] and len(list((folder / "limited" / "chats").glob("*.json"))) == 3
+        legacy = folder / "legacy" / "history.json"
+        legacy.parent.mkdir()
+        legacy.write_text('{"version": 1, "client": "openai", "session": "abc-123", "messages": [{"role": "user", "text": "Old one"}]}', encoding="utf-8")
+        migrated = chat.ChatStore(folder / "legacy")
+        identifier = migrated.migrate(legacy)
+        assert identifier and not legacy.exists() and migrated.entries()[0]["title"] == "Old one" and migrated.load(identifier)["session"] == "abc-123"
+        (folder / "legacy" / "index.json").write_text("not json", encoding="utf-8")
+        assert [entry["id"] for entry in migrated.entries()] == [identifier]
+        assert chat.format_when(0, now=86400 * 400).endswith("1970") and chat.format_when(1000, now=1000).startswith("Today")
         # Suggestion chips are pills: the radius is half their height.
         assert all("border-radius:%dpx" % (chip.height() // 2) in chip.styleSheet() for chip in view.suggestions)
         # Messages written while the agent works wait in a queue: removable, sent one by one, paused by Stop.
@@ -371,6 +467,11 @@ def run():
         second.close()
     finally:
         chat.AgentRun, chat.find_executable = original_run, original_find
+        for adapter, method in original_exists.items():
+            if method is None:
+                del adapter.session_exists
+            else:
+                adapter.session_exists = method
         journal.close()
     print("qt chat fixture passed")
 

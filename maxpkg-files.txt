@@ -229,6 +229,7 @@ docs/UI_DESIGN.md
 python/max_ultra/installation.py
 assets/obsolete-1.4.7.json
 assets/icons/grip-vertical.svg
+assets/icons/history.svg
 scripts/maxpkg-install.py
 maxpkg-files.txt
 skills/max-ultra-mcp/skill.json
@@ -261,6 +262,7 @@ core/community-skills.js
 python/max_ultra/skills_window.py
 python/max_ultra/agents.py
 python/max_ultra/chat.py
+python/max_ultra/chat_history.py
 assets/icons/plus.svg
 assets/icons/square.svg
 assets/icons/mic.svg

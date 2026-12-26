@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: Chat history in the panel. A History button next to New Chat lists earlier chats, newest first, with their title from the first message, agent and time; a search field appears once there are more than six. Clicking a chat opens it with its messages, and the next message continues the same Claude Code, Codex or OpenCode session. New Chat keeps the old chat in History instead of discarding it. A chat whose agent session no longer exists, or whose agent is no longer installed, opens read-only with Continue in New Chat, which starts a new chat that gets the old conversation as context. Chats can be deleted one at a time or all with Clear History, each after a confirmation in the list; this removes only the panel's own history, never the agents' own sessions. The newest 100 chats are kept in the package data folder, and the single conversation saved by 1.9 becomes the first chat in History.
+
 ## 1.9.1 - 2026-12-25
 
 - Fixed: T3 Code no longer shows "Restart required" for good. A server started by an agent inside T3 Code now counts as T3 Code's, so quitting and reopening T3 Code clears the message, and the card asks for that instead of a new agent session. "Restart required" also no longer sticks for hours on computers in a time zone west of where the package was built: the install time of a new build is taken from when Max Ultra MCP first sees it, not from the file date stored in the MZP.

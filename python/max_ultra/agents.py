@@ -3,6 +3,7 @@
 # Project website: https://3dground.net
 # Developed by Lukianenko Vasyl
 
+import glob
 import json
 import os
 from pathlib import Path
@@ -229,6 +230,17 @@ class Adapter:
     def parse(self, event):
         raise NotImplementedError
 
+    @classmethod
+    def session_exists(cls, session):
+        """True or False when the agent's own files show whether a saved session can be resumed; None when unknown."""
+        return None
+
+    @staticmethod
+    def resume_failed(text):
+        lowered = str(text or "").lower()
+        return any(phrase in lowered for phrase in ("no conversation found", "session not found", "no session found",
+                                                     "could not find session", "conversation not found", "no rollout found"))
+
     def failure_hint(self, text):
         lowered = text.lower()
         if any(word in lowered for word in ("login", "log in", "sign in", "not logged", "unauthorized", "authenticat", "api key")):
@@ -239,6 +251,16 @@ class Adapter:
 class ClaudeCode(Adapter):
     identifier, label, executable = "claudeCode", "Claude Code", "claude"
     install_url = "https://claude.ai/download"
+
+    @classmethod
+    def session_exists(cls, session):
+        if not re.match(r"^[0-9A-Za-z-]{8,64}$", str(session or "")):
+            return False
+        home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ.get("USERPROFILE", ""), ".claude")
+        projects = os.path.join(home, "projects")
+        if not os.path.isdir(projects):
+            return None
+        return bool(glob.glob(os.path.join(glob.escape(projects), "*", session + ".jsonl")))
 
     def __init__(self):
         super().__init__()
@@ -320,6 +342,18 @@ class ClaudeCode(Adapter):
 class Codex(Adapter):
     identifier, label, executable = "openai", "Codex", "codex"
     install_url = "https://chatgpt.com/download/"
+
+    @classmethod
+    def session_exists(cls, session):
+        if not re.match(r"^[0-9A-Za-z-]{8,64}$", str(session or "")):
+            return False
+        sessions = os.path.join(codex_home(), "sessions")
+        if not os.path.isdir(sessions):
+            return None
+        for _, _, files in os.walk(sessions):
+            if any(name.endswith(session + ".jsonl") for name in files):
+                return True
+        return False
 
     @classmethod
     def models(cls, resolved=None):

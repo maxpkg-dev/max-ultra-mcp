@@ -15,6 +15,7 @@ from . import themes
 from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
 from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE, DONATE_STYLE
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
+from .chat_history import ChatStore, chat_title, transcript
 from .agents import ADAPTERS, ATTACHMENT_HEADER, CODEX_PRICES, EFFORT_LABELS, REFERENCE_MODEL, codex_model, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
@@ -1398,6 +1399,318 @@ class MessageQueue(QtWidgets.QFrame):
             button.setIconSize(QtCore.QSize(size - 6, size - 6))
 
 
+HISTORY_ROW_STYLE = ("QFrame#historyRow { background:transparent; border:none; border-radius:6px; }"
+                     " QFrame#historyRow:hover { background:@recessed_background; }"
+                     " QFrame#historyRow[current=\"true\"] { background:@selection_background; }"
+                     " QFrame#historyRow QLabel { background:transparent; }")
+HISTORY_DELETE_STYLE = ("QToolButton { background:transparent; border:none; border-radius:4px; padding:0px; min-height:0; }"
+                        " QToolButton:hover { background:@button_hover_background; }")
+HISTORY_SEARCH_STYLE = ("QLineEdit { background:@field_background; color:@field_text; border:1px solid @field_border;"
+                        " border-radius:6px; padding:2px 6px; selection-background-color:@selection_background; }"
+                        " QLineEdit:focus { border-color:@focus_border; }")
+HISTORY_CONFIRM_STYLE = "QFrame#historyConfirm { background:@log_warning_background; border:1px solid @log_warning; border-radius:6px; } QFrame#historyConfirm QLabel { background:transparent; color:@text; }"
+
+
+def format_when(stamp, now=None):
+    """Today's chats show the time, this year's the day and time, older ones the date."""
+    try:
+        moment = time.localtime(float(stamp))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    today = time.localtime(now if now is not None else time.time())
+    clock = "{}:{:02d}".format(moment.tm_hour, moment.tm_min)
+    if moment.tm_year == today.tm_year and moment.tm_yday == today.tm_yday:
+        return "Today " + clock
+    if moment.tm_year == today.tm_year and moment.tm_yday == today.tm_yday - 1:
+        return "Yesterday " + clock
+    month = time.strftime("%b", moment)
+    if moment.tm_year == today.tm_year:
+        return "{} {}, {}".format(month, moment.tm_mday, clock)
+    return "{} {}, {}".format(month, moment.tm_mday, moment.tm_year)
+
+
+def elided(text, points, width, bold=False):
+    font = QtGui.QFont("Segoe UI")
+    font.setPointSizeF(points)
+    font.setBold(bold)
+    return QtGui.QFontMetrics(font).elidedText(text, Qt.ElideRight, max(20, width))
+
+
+class HistoryRow(QtWidgets.QFrame):
+    """One saved chat: its title, agent and time; a click opens it, the bin asks to delete it."""
+    def __init__(self, popup, entry, current):
+        super().__init__()
+        self.popup = popup
+        self.entry = entry
+        self.setObjectName("historyRow")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setProperty("current", bool(current))
+        self.setCursor(Qt.PointingHandCursor)
+        themes.set_style(self, HISTORY_ROW_STYLE)
+        layout = QtWidgets.QHBoxLayout(self)
+        self.row_layout = layout
+        layout.setSpacing(6)
+        text = QtWidgets.QVBoxLayout()
+        text.setSpacing(1)
+        text.setContentsMargins(0, 0, 0, 0)
+        self.title = QtWidgets.QLabel()
+        self.meta = QtWidgets.QLabel()
+        for label in (self.title, self.meta):
+            label.setTextFormat(Qt.PlainText)
+            text.addWidget(label)
+        layout.addLayout(text, 1)
+        self.delete = QtWidgets.QToolButton()
+        self.delete.setIcon(QtGui.QIcon(str(popup.view.root / "assets/icons/trash-2.svg")))
+        self.delete.setToolTip("Delete this chat from the history")
+        self.delete.setAccessibleName("Delete chat " + str(entry.get("title", "")))
+        self.delete.setCursor(Qt.ArrowCursor)
+        themes.set_style(self.delete, HISTORY_DELETE_STYLE)
+        policy = self.delete.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.delete.setSizePolicy(policy)
+        self.delete.clicked.connect(lambda: popup.ask_delete(entry))
+        self.delete.hide()
+        layout.addWidget(self.delete, 0, Qt.AlignVCenter)
+        self.setAccessibleName(str(entry.get("title", "")))
+
+    def set_points(self, points, width):
+        tiny = points <= 8
+        self.row_layout.setContentsMargins(6 if tiny else 9, 3 if tiny else 5, 4 if tiny else 6, 3 if tiny else 5)
+        edge = max(16, int(points * 2))
+        self.delete.setFixedSize(edge, edge)
+        self.delete.setIconSize(QtCore.QSize(edge - 6, edge - 6))
+        set_font(self.title, "QLabel { color:@text; background:transparent; }", points)
+        set_font(self.meta, "QLabel { color:@muted_text; background:transparent; }", points - 2)
+        room = width - self.row_layout.contentsMargins().left() - self.row_layout.contentsMargins().right() - edge - 6
+        self.title.setText(elided(str(self.entry.get("title") or "New chat"), points, room))
+        agent = adapter_for(self.entry.get("client") or "").label if self.entry.get("client") in [adapter.identifier for adapter in ADAPTERS] else "Agent"
+        self.meta.setText(elided("{} · {}".format(agent, format_when(self.entry.get("updated"))), points - 2, room))
+
+    def enterEvent(self, event):
+        self.delete.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.delete.hide()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            self.popup.choose(self.entry.get("id"))
+            return
+        super().mouseReleaseEvent(event)
+
+
+class ChatHistoryPopup(QtWidgets.QFrame):
+    """Saved chats under the History button: search, open, delete one or clear all, with a confirmation inside."""
+    VISIBLE_ROWS = 8
+
+    def __init__(self, view):
+        super().__init__(view, Qt.Popup | Qt.FramelessWindowHint)
+        self.view = view
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAccessibleName("Chat history")
+        self.pending = None
+        layout = QtWidgets.QVBoxLayout(self)
+        self.outer = layout
+        header = QtWidgets.QHBoxLayout()
+        header.setSpacing(6)
+        self.heading = QtWidgets.QLabel("Chat History")
+        self.count = QtWidgets.QLabel()
+        header.addWidget(self.heading)
+        header.addStretch(1)
+        header.addWidget(self.count)
+        layout.addLayout(header)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("Search chats")
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("Search chats by title")
+        self.search.textChanged.connect(self.fill)
+        self.search.returnPressed.connect(self.open_first)
+        layout.addWidget(self.search)
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        themes.set_style(self.scroll, "QScrollArea { background:transparent; border:none; } QScrollArea > QWidget > QWidget#historyList { background:transparent; }")
+        self.list_widget = QtWidgets.QWidget()
+        self.list_widget.setObjectName("historyList")
+        self.rows_layout = QtWidgets.QVBoxLayout(self.list_widget)
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(1)
+        self.rows_layout.addStretch(1)
+        self.scroll.setWidget(self.list_widget)
+        self.scroll.viewport().setAutoFillBackground(False)
+        layout.addWidget(self.scroll, 1)
+        self.empty = QtWidgets.QLabel()
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        layout.addWidget(self.empty)
+        footer = QtWidgets.QHBoxLayout()
+        footer.setSpacing(6)
+        self.note = QtWidgets.QLabel()
+        self.note.setWordWrap(True)
+        self.clear_button = QtWidgets.QToolButton()
+        self.clear_button.setText("Clear History")
+        self.clear_button.setToolTip("Delete all saved chats from this panel")
+        self.clear_button.clicked.connect(lambda: self.ask_delete(None))
+        footer.addWidget(self.note, 1)
+        footer.addWidget(self.clear_button, 0, Qt.AlignVCenter)
+        layout.addLayout(footer)
+        self.confirm = QtWidgets.QFrame()
+        self.confirm.setObjectName("historyConfirm")
+        self.confirm.setAttribute(Qt.WA_StyledBackground, True)
+        themes.set_style(self.confirm, HISTORY_CONFIRM_STYLE)
+        confirm = QtWidgets.QVBoxLayout(self.confirm)
+        self.confirm_layout = confirm
+        self.confirm_text = QtWidgets.QLabel()
+        self.confirm_text.setWordWrap(True)
+        self.confirm_text.setTextFormat(Qt.PlainText)
+        confirm.addWidget(self.confirm_text)
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.setSpacing(6)
+        buttons.addStretch(1)
+        self.keep_button = QtWidgets.QToolButton()
+        self.keep_button.setText("Keep")
+        self.keep_button.clicked.connect(self.cancel_delete)
+        self.delete_button = QtWidgets.QToolButton()
+        self.delete_button.setText("Delete")
+        self.delete_button.clicked.connect(self.confirm_delete)
+        buttons.addWidget(self.keep_button)
+        buttons.addWidget(self.delete_button)
+        confirm.addLayout(buttons)
+        self.confirm.hide()
+        layout.addWidget(self.confirm)
+        self.rows = []
+
+    def points(self):
+        return self.view.points
+
+    def style_controls(self):
+        points = self.points()
+        tiny = points <= 8
+        pad = 6 if tiny else 9
+        self.outer.setContentsMargins(pad, pad, pad, pad)
+        self.outer.setSpacing(4 if tiny else 6)
+        set_font(self.heading, "QLabel { color:@text; background:transparent; font-weight:600; }", points)
+        set_font(self.count, "QLabel { color:@muted_text; background:transparent; }", points - 2)
+        set_font(self.search, HISTORY_SEARCH_STYLE, points - 1)
+        set_font(self.empty, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+        set_font(self.note, "QLabel { color:@muted_text; background:transparent; }", points - 2)
+        set_font(self.confirm_text, "QLabel { color:@text; background:transparent; }", points - 1)
+        self.confirm_layout.setContentsMargins(pad, pad - 2, pad, pad - 2)
+        small = 18 if tiny else max(20, int(points * 2.1))
+        type_size = max(7, points - 2)
+        for button, base in ((self.clear_button, DESTRUCTIVE_STYLE), (self.keep_button, INSTALL_STYLE), (self.delete_button, DESTRUCTIVE_STYLE)):
+            themes.set_style(button, base + " QToolButton { font-size:%dpt; min-height:0; padding:0px %dpx; border-radius:%dpx; }" % (type_size, 5 if tiny else 9, 4 if tiny else 6))
+            button.setFixedHeight(small)
+
+    def show_for(self, anchor):
+        self.pending = None
+        self.confirm.hide()
+        self.search.clear()
+        self.style_controls()
+        points = self.points()
+        field = self.view.field
+        side = self.view.toolbar.contentsMargins().left()
+        width = max(180, min(int(points * 34), field.width() - 2 * side))
+        self.setFixedWidth(width)
+        self.fill()
+        right = anchor.mapToGlobal(QtCore.QPoint(anchor.width(), anchor.height() + 4))
+        left = field.mapToGlobal(QtCore.QPoint(side, 0)).x()
+        point = QtCore.QPoint(max(left, right.x() - width), right.y())
+        screen = QtGui.QGuiApplication.screenAt(anchor.mapToGlobal(anchor.rect().center()))
+        if screen is not None:
+            area = screen.availableGeometry()
+            point.setX(max(area.left(), min(point.x(), area.right() - width)))
+            if point.y() + self.height() > area.bottom():
+                point.setY(max(area.top(), anchor.mapToGlobal(QtCore.QPoint(0, 0)).y() - self.height() - 4))
+        self.move(point)
+        self.show()
+        self.raise_()
+        self.search.setFocus(Qt.PopupFocusReason)
+
+    def fill(self, *args):
+        for row in self.rows:
+            self.rows_layout.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        self.rows = []
+        everything = self.view.store.entries()
+        entries = self.view.store.search(self.search.text())
+        points = self.points()
+        inner = self.width() - self.outer.contentsMargins().left() - self.outer.contentsMargins().right() - 10
+        for entry in entries:
+            row = HistoryRow(self, entry, entry.get("id") == self.view.chat_id)
+            row.set_points(points, inner)
+            self.rows_layout.insertWidget(self.rows_layout.count() - 1, row)
+            self.rows.append(row)
+        total = len(everything)
+        self.count.setText("{} chat{}".format(total, "" if total == 1 else "s") if total else "")
+        # Search shows once the list is long enough to need it.
+        self.search.setVisible(total > 6)
+        self.scroll.setVisible(bool(entries))
+        self.empty.setVisible(not entries)
+        self.empty.setText("No chats match this search." if everything else "No saved chats yet. Each conversation is kept here when you start a new one.")
+        self.note.setText("Kept on this computer only.")
+        self.clear_button.setVisible(bool(total))
+        self.clear_button.setEnabled(not self.view.busy())
+        row_height = self.rows[0].sizeHint().height() if self.rows else 0
+        visible = min(len(self.rows), self.VISIBLE_ROWS)
+        self.scroll.setFixedHeight(visible * row_height + max(0, visible - 1) * self.rows_layout.spacing() + 2 if visible else 0)
+        self.adjustSize()
+
+    def open_first(self):
+        if self.rows:
+            self.choose(self.rows[0].entry.get("id"))
+
+    def choose(self, identifier):
+        if self.pending is not None or not identifier:
+            return
+        self.hide()
+        self.view.open_chat(identifier)
+
+    def ask_delete(self, entry):
+        """entry None means every chat. The agent's own sessions stay untouched either way."""
+        self.pending = entry if entry is not None else "all"
+        keep = "Claude Code, Codex and OpenCode keep their own sessions on this computer."
+        if entry is None:
+            total = len(self.view.store.entries())
+            text = "Delete all {} chat{} from the panel history? {}".format(total, "" if total == 1 else "s", keep)
+            self.delete_button.setText("Delete All")
+        else:
+            text = "Delete “{}” from the panel history? {}".format(entry.get("title") or "New chat", keep)
+            self.delete_button.setText("Delete")
+        self.confirm_text.setText(text)
+        self.confirm.show()
+        self.adjustSize()
+
+    def cancel_delete(self):
+        self.pending = None
+        self.confirm.hide()
+        self.adjustSize()
+
+    def confirm_delete(self):
+        pending, self.pending = self.pending, None
+        self.confirm.hide()
+        if pending == "all":
+            self.view.clear_chats()
+        elif isinstance(pending, dict):
+            self.view.delete_chat(pending.get("id"))
+        self.fill()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setPen(QtGui.QPen(QtGui.QColor(themes.style("@field_border")), 1))
+        painter.setBrush(QtGui.QColor(themes.style("@dropdown_background")))
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        painter.end()
+
+
+RESUME_STYLE = "QFrame#chatResume { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatResume QLabel { background:transparent; }"
+
+
 class ChatView(QtWidgets.QWidget):
     """The chat page of the panel. The agent runs as an owned background process; Qt is touched only here."""
     def __init__(self, client, parent=None):
@@ -1409,6 +1722,13 @@ class ChatView(QtWidgets.QWidget):
         self.current = None
         self.points = 11
         self.messages = []
+        # Saved chats: the open one has an id once it holds a message; an old chat whose session is gone is read-only.
+        self.store = ChatStore(Path(getattr(client, "state_directory", self.root)) / "chat")
+        self.chat_id = ""
+        self.chat_created = None
+        self.context_note = ""
+        self.read_only = False
+        self.history_popup = None
         settings = getattr(client, "settings", None)
         self.client_id = settings.get("chat", "client", "claudeCode") if settings else "claudeCode"
         if self.client_id not in [adapter.identifier for adapter in ADAPTERS]:
@@ -1444,7 +1764,12 @@ class ChatView(QtWidgets.QWidget):
         self.model_picker.currentIndexChanged.connect(self.choose_model)
         self.effort_picker.currentIndexChanged.connect(self.choose_effort)
         toolbar.addStretch(1)
+        self.history_button = action(self.root, "history", "History", self.show_history)
+        self.history_button.setToolTip("Earlier chats: open one to continue it, or delete them")
+        self.history_button.setAccessibleName("Chat history")
+        toolbar.addWidget(self.history_button)
         self.new_button = action(self.root, "plus", "New Chat", self.new_chat)
+        self.new_button.setToolTip("Start a new chat; this one stays in History")
         toolbar.addWidget(self.new_button)
         field.addLayout(toolbar)
         rule = QtWidgets.QFrame()
@@ -1509,6 +1834,24 @@ class ChatView(QtWidgets.QWidget):
         self.input.attach_files = lambda files: [self.attachments.add(path) for path in files]
         self.input.attach_image = self.attach_image
         holder.setSpacing(4)
+        self.resume_bar = QtWidgets.QFrame()
+        self.resume_bar.setObjectName("chatResume")
+        self.resume_bar.setAttribute(Qt.WA_StyledBackground, True)
+        themes.set_style(self.resume_bar, RESUME_STYLE)
+        resume = QtWidgets.QHBoxLayout(self.resume_bar)
+        self.resume_layout = resume
+        resume.setSpacing(8)
+        self.resume_label = QtWidgets.QLabel()
+        self.resume_label.setWordWrap(True)
+        self.resume_label.setTextFormat(Qt.PlainText)
+        resume.addWidget(self.resume_label, 1)
+        self.resume_button = QtWidgets.QToolButton()
+        self.resume_button.setText("Continue in New Chat")
+        self.resume_button.setToolTip("Start a new chat that gets this conversation as context")
+        self.resume_button.clicked.connect(self.continue_in_new_chat)
+        resume.addWidget(self.resume_button, 0, Qt.AlignVCenter)
+        self.resume_bar.hide()
+        holder.addWidget(self.resume_bar)
         holder.addWidget(self.queue)
         holder.addWidget(self.attachments)
         holder.addWidget(self.composer)
@@ -1772,6 +2115,7 @@ class ChatView(QtWidgets.QWidget):
             # A session belongs to one agent; the next message starts a fresh one there.
             self.session = ""
             self.add_divider("New conversation with " + adapter_for(identifier).label)
+        self.set_read_only("")
         self.update_empty_text()
         self.save_history()
 
@@ -1786,6 +2130,7 @@ class ChatView(QtWidgets.QWidget):
     HISTORY_LIMIT = 200
 
     def history_path(self):
+        """The single conversation file of 1.9; it is moved into the saved chats once."""
         return Path(getattr(self.client, "state_directory", self.root)) / "chat" / "history.json"
 
     def history_entries(self):
@@ -1807,27 +2152,131 @@ class ChatView(QtWidgets.QWidget):
                 entries.append({"role": "divider", "text": widget.text()})
         return entries[-self.HISTORY_LIMIT:]
 
+    def remember_current(self):
+        save = getattr(self.client, "save_setting", None)
+        if save:
+            save("chat", {"current": self.chat_id})
+
     def save_history(self):
-        """Keep the conversation on disk so a restarted panel shows it and the agent resumes the same session."""
+        """Keep the open chat among the saved chats, so History lists it and the agent can resume the same session."""
+        entries = self.history_entries()
+        if not any(entry.get("role") in ("user", "assistant") for entry in entries):
+            return
+        if not self.chat_created:
+            self.chat_created = time.time()
         try:
-            path = self.history_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            data = {"version": 1, "client": self.client_id, "session": self.session, "messages": self.history_entries()}
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            os.replace(str(temporary), str(path))
+            identifier = self.store.save({"id": self.chat_id or None, "client": self.client_id, "session": self.session,
+                                          "created": self.chat_created, "context": self.context_note, "messages": entries})
         except (OSError, ValueError) as error:
             self.log("warning", "Chat history was not saved: {}".format(error))
+            return
+        if identifier != self.chat_id:
+            self.chat_id = identifier
+            self.remember_current()
 
     def restore_history(self):
+        """Open the chat that was open when the panel closed; a 1.9 conversation becomes the first saved chat."""
+        legacy = self.history_path()
+        if legacy.exists():
+            migrated = self.store.migrate(legacy)
+            if migrated:
+                self.chat_id = migrated
+                self.remember_current()
+        current = self.chat_id or self.setting("current", "")
+        if current:
+            self.chat_id = ""
+            self.open_chat(str(current), quiet=True)
+
+    def open_chat(self, identifier, quiet=False):
+        """Show a saved chat with its messages; the next message resumes its agent session when that still exists."""
+        if self.busy():
+            return
+        chat = self.store.load(identifier)
+        if chat is None:
+            if not quiet:
+                self.log("warning", "That chat is no longer saved.")
+            self.chat_id = ""
+            self.remember_current()
+            return
+        if self.messages:
+            self.save_history()
+        self.clear_view()
+        client = chat.get("client")
+        if client in [adapter.identifier for adapter in ADAPTERS] and client != self.client_id:
+            self.picker.blockSignals(True)
+            self.picker.setCurrentIndex(max(0, self.picker.findData(client)))
+            self.picker.blockSignals(False)
+            self.client_id = client
+            self.fill_model_pickers()
+            save = getattr(self.client, "save_setting", None)
+            if save:
+                save("chat", {"client": client})
+        self.chat_id = identifier
+        self.chat_created = chat.get("created") or time.time()
+        self.session = str(chat.get("session") or "")
+        self.context_note = str(chat.get("context") or "")
+        self.load_entries(chat["messages"])
+        self.remember_current()
+        self.update_empty_text()
+        self.check_resume()
+        self.following = True
+        self.rerender()
+
+    def check_resume(self):
+        adapter = adapter_for(self.client_id)
+        reason = ""
+        if self.session and self.messages:
+            if find_executable(adapter) is None:
+                reason = "{} is not on this computer anymore.".format(adapter.label)
+            elif adapter.session_exists(self.session) is False:
+                reason = "{} no longer has this conversation.".format(adapter.label)
+        self.set_read_only(reason)
+
+    def set_read_only(self, reason):
+        """A chat whose agent session is gone stays readable; it can go on in a new chat that gets it as context."""
+        self.read_only = bool(reason)
+        self.resume_label.setText(reason + " You can still read it, or continue in a new chat." if reason else "")
+        self.resume_bar.setVisible(self.read_only)
+        self.input.setEnabled(not self.read_only)
+        self.attach_button.setEnabled(not self.read_only)
+        self.update_send_button()
+
+    def continue_in_new_chat(self):
+        entries = self.history_entries()
+        title = chat_title(entries)
+        note = transcript(entries)
+        self.new_chat()
+        self.context_note = note
+        self.add_divider("Continues \u201c{}\u201d".format(title))
+        self.input.setFocus()
+
+    def delete_chat(self, identifier):
+        """Delete one chat from the panel history only; the agent's own session files stay."""
         try:
-            data = json.loads(self.history_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            self.store.delete(identifier)
+        except (OSError, ValueError) as error:
+            self.log("warning", "Chat was not deleted: {}".format(error))
             return
-        if not isinstance(data, dict) or data.get("client") != self.client_id or not isinstance(data.get("messages"), list):
+        if identifier == self.chat_id:
+            self.new_chat(save=False)
+
+    def clear_chats(self):
+        try:
+            self.store.clear()
+        except OSError as error:
+            self.log("warning", "Chat history was not cleared: {}".format(error))
             return
-        self.session = str(data.get("session") or "")
-        for entry in data["messages"][-self.HISTORY_LIMIT:]:
+        self.new_chat(save=False)
+
+    def show_history(self):
+        if self.history_popup is None:
+            self.history_popup = ChatHistoryPopup(self)
+        if self.messages:
+            self.save_history()
+        self.history_popup.show_for(self.history_button)
+
+    def load_entries(self, messages):
+        for entry in messages[-self.HISTORY_LIMIT:]:
             if not isinstance(entry, dict):
                 continue
             role = entry.get("role")
@@ -1887,6 +2336,7 @@ class ChatView(QtWidgets.QWidget):
             self.send_text(*self.queue.take())
 
     def update_send_button(self):
+        self.send_button.setEnabled(not self.read_only)
         busy = self.busy()
         text = bool(self.input.toPlainText().strip()) or bool(self.attachments.files)
         if busy and not text:
@@ -1912,9 +2362,12 @@ class ChatView(QtWidgets.QWidget):
 
     def send_text(self, text, files=()):
         files = [Path(path) for path in files or []]
-        if not (text or files) or self.busy():
+        if not (text or files) or self.busy() or self.read_only:
             return
         prompt = attachment_prompt(text or "Look at the attached files.", files)
+        if self.context_note and not self.session:
+            # A chat continued from one whose session is gone carries that conversation as context, once.
+            prompt = "Earlier conversation from the Max Ultra MCP panel, for context:\n\n" + self.context_note + "\n\n---\n\n" + prompt
         self.following = True
         user = UserMessage(attachment_caption(text, files), files=files)
         self.append(user)
@@ -1943,6 +2396,7 @@ class ChatView(QtWidgets.QWidget):
             self.run = None
             return
         self.log("info", "Chat message sent to " + adapter_class.label)
+        self.context_note = ""
         self.current = message
         message.set_running(True)
         self.set_running(True)
@@ -2000,7 +2454,20 @@ class ChatView(QtWidgets.QWidget):
         if self.run is not None:
             self.run.stop()
 
-    def new_chat(self):
+    def new_chat(self, save=True):
+        """The open chat stays in History; the view starts empty with a fresh agent session."""
+        if save and self.messages:
+            self.save_history()
+        self.clear_view()
+        self.chat_id = ""
+        self.chat_created = None
+        self.context_note = ""
+        self.remember_current()
+        self.set_read_only("")
+        self.update_empty_text()
+        self.input.setFocus()
+
+    def clear_view(self):
         self.stop()
         self.run = None
         self.current = None
@@ -2015,11 +2482,10 @@ class ChatView(QtWidgets.QWidget):
         self.attachments.take()
         self.empty.show()
         self.set_running(False)
-        self.save_history()
-        self.input.setFocus()
 
     def set_running(self, running):
         self.picker.setEnabled(not running)
+        self.history_button.setEnabled(not running)
         self.model_picker.setEnabled(not running)
         self.effort_picker.setEnabled(not running)
         self.update_send_button()
@@ -2067,6 +2533,8 @@ class ChatView(QtWidgets.QWidget):
                 elif not event["ok"]:
                     message.add_banner(event.get("error") or "The agent stopped with an error.", "error")
                     self.log("error", "Chat: " + (event.get("error") or "agent error"))
+                    if self.session and run.adapter.resume_failed(event.get("error")):
+                        self.set_read_only("{} no longer has this conversation.".format(run.adapter.label))
                 self.session = run.adapter.session or self.session
                 self.current = message = None
                 self.set_running(False)
@@ -2106,7 +2574,7 @@ class ChatView(QtWidgets.QWidget):
         self.mic_button.setFixedSize(mini, mini)
         self.mic_button.setIconSize(QtCore.QSize(mini - 4, mini - 4))
         themes.set_style(self.mic_button, "QToolButton { background:transparent; border:none; border-radius:%dpx; padding:0px; min-height:0; } QToolButton:hover { background:@recessed_background; }" % max(4, mini // 4))
-        for button in (self.new_button, self.send_button):
+        for button in (self.history_button, self.new_button, self.send_button):
             button.setProperty("ultraCompact", tiny)
             button.setProperty("largeControls", large)
             button.setProperty("extraLargeControls", extra_large)
@@ -2131,7 +2599,13 @@ class ChatView(QtWidgets.QWidget):
             # The pickers and New Chat always share one height.
             combo.setFixedHeight(button_size)
         self.new_button.setFixedHeight(button_size)
+        self.history_button.setFixedHeight(button_size)
         self.send_button.setFixedHeight(button_size)
+        small = 20 if tiny else 34 if extra_large else 28 if large else 24
+        themes.set_style(self.resume_button, INSTALL_STYLE + " QToolButton { font-size:%dpt; min-height:0; padding:0px %dpx; border-radius:%dpx; }" % (8 if tiny else 14 if extra_large else 12 if large else 10, 4 if tiny else 9, 4 if tiny else 6))
+        self.resume_button.setFixedHeight(small)
+        self.resume_button.setText("Continue" if tiny else "Continue in New Chat")
+        self.resume_layout.setContentsMargins(*((6, 4, 4, 4) if tiny else (10, 6, 6, 6)))
         self.confirm_yes.setText("Yes" if tiny else "Yes, Change the Scene")
         self.confirm_yes.setToolTip("Yes, change the scene")
         # A wrapped placeholder would read as two broken lines in a tiny panel.
@@ -2164,6 +2638,7 @@ class ChatView(QtWidgets.QWidget):
 
     def rerender(self):
         set_font(self.input, INPUT_STYLE, self.points)
+        set_font(self.resume_label, "QLabel { color:@muted_text; background:transparent; }", self.points - 1)
         self.queue.set_points(self.points)
         self.attachments.set_points(self.points)
         set_font(self.empty_label, "QLabel { color:@muted_text; background:transparent; }", self.points)
