@@ -315,6 +315,16 @@ def message_copy_button(root, label, text):
     return button
 
 
+def message_action_button(root, icon_name, label, tip, callback):
+    """A small muted icon under or beside a message, sized like its Copy button."""
+    button = action(root, icon_name, label, callback)
+    button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+    button.setToolTip(tip)
+    button.setMinimumSize(0, 0)
+    themes.set_style(button, MESSAGE_COPY_STYLE)
+    return button
+
+
 def size_copy_button(button, points):
     edge = max(14, int(points * 1.75))
     button.setFixedSize(edge, edge)
@@ -931,6 +941,12 @@ class AssistantMessage(QtWidgets.QWidget):
         self.copy_button = message_copy_button(root, "Copy Answer", self.plain_text)
         self.stats_layout.addWidget(self.copy_button)
         self.copy_button.hide()
+        # Retry sends the message that led to a failed or stopped reply again; the chat decides when it may.
+        self.failed = False
+        self.actions_allowed = True
+        self.retry_button = message_action_button(root, "rotate-ccw", "Retry", "Send the same message with the same attachments again", lambda: None)
+        self.stats_layout.addWidget(self.retry_button)
+        self.retry_button.hide()
         self.badges = []
         self.stats_data = None
         self.layout_.addWidget(self.stats)
@@ -958,8 +974,10 @@ class AssistantMessage(QtWidgets.QWidget):
     def update_stats_row(self):
         finished = not self.status.isVisible() and self.status.property("running") is not True
         copyable = finished and bool(self.plain_text().strip())
+        retry = finished and self.failed and self.actions_allowed
         self.copy_button.setVisible(copyable)
-        self.stats.setVisible(bool(self.badges) or copyable)
+        self.retry_button.setVisible(retry)
+        self.stats.setVisible(bool(self.badges) or copyable or retry)
 
     def stats_text(self):
         return " ".join(badge.text() for badge in self.badges)
@@ -1013,8 +1031,10 @@ class AssistantMessage(QtWidgets.QWidget):
         self.status.setProperty("running", bool(running))
         if running:
             self.copy_button.hide()
+            self.retry_button.hide()
 
     def finish(self, ok):
+        self.failed = not ok
         self.set_running(False)
         for part in self.parts:
             if isinstance(part, ToolSteps):
@@ -1028,6 +1048,7 @@ class AssistantMessage(QtWidgets.QWidget):
         set_font(self.caption, "QLabel { color:@muted_text; background:transparent; }", points - 2)
         set_font(self.status_label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
         size_copy_button(self.copy_button, points)
+        size_copy_button(self.retry_button, points)
         for badge in self.badges:
             badge.set_points(points)
         for part in self.parts:
@@ -1048,9 +1069,12 @@ IMAGE_SUFFIXES = AGENT_IMAGE_SUFFIXES
 
 
 class UserMessage(QtWidgets.QWidget):
-    def __init__(self, text, parent=None, files=()):
+    def __init__(self, text, parent=None, files=(), message=None):
         super().__init__(parent)
         self.files = [Path(path) for path in files or []]
+        # What the user typed, without the attachment line of the bubble.
+        self.message = message if message is not None else strip_caption(text, self.files)
+        self.actions_allowed = True
         row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
@@ -1058,6 +1082,13 @@ class UserMessage(QtWidgets.QWidget):
         root = Path(__file__).resolve().parents[2]
         self.copy_button = message_copy_button(root, "Copy Message", lambda: self.label.text())
         self.copy_button.hide()
+        self.edit_button = message_action_button(root, "pencil", "Edit", "Put this message and its attachments back in the message box to change it."
+                                                 " Sending it adds a new message; the earlier conversation stays as it is.", lambda: None)
+        policy = self.edit_button.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.edit_button.setSizePolicy(policy)
+        self.edit_button.hide()
+        row.addWidget(self.edit_button, 0, Qt.AlignBottom)
         row.addWidget(self.copy_button, 0, Qt.AlignBottom)
         self.bubble = QtWidgets.QFrame()
         self.bubble.setObjectName("chatBubble")
@@ -1090,15 +1121,23 @@ class UserMessage(QtWidgets.QWidget):
 
     def enterEvent(self, event):
         self.copy_button.show()
+        self.edit_button.setVisible(self.actions_allowed)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self.copy_button.hide()
+        self.edit_button.hide()
         super().leaveEvent(event)
+
+    def set_actions_allowed(self, allowed):
+        self.actions_allowed = allowed
+        if not allowed:
+            self.edit_button.hide()
 
     def set_limits(self, width, points):
         set_font(self.label, "QLabel { background:transparent; color:@text; }", points)
         size_copy_button(self.copy_button, points)
+        size_copy_button(self.edit_button, points)
         limit = max(120, int(width * 0.8))
         natural = self.label.fontMetrics().boundingRect(0, 0, 100000, 1000, 0, self.label.text()).width() + 24
         edge = max(48, round(points * 9))
@@ -1429,6 +1468,17 @@ def attachment_prompt(text, files):
     if not files:
         return text
     return text + "\n\n" + ATTACHMENT_HEADER + "\n" + "\n".join("- " + str(path) for path in files)
+
+
+def strip_caption(caption, files):
+    """The typed text of a saved bubble: its caption without the Attached line added for its files."""
+    if files:
+        marker = "Attached: " + ", ".join(Path(path).name for path in files)
+        if caption == marker:
+            return ""
+        if caption.endswith("\n\n" + marker):
+            return caption[:-len(marker) - 2]
+    return caption
 
 
 def attachment_caption(text, files):
@@ -2406,7 +2456,7 @@ class ChatView(QtWidgets.QWidget):
         entries = []
         for widget in self.messages:
             if isinstance(widget, UserMessage):
-                entries.append({"role": "user", "text": widget.label.text(), "files": [str(path) for path in widget.files]})
+                entries.append({"role": "user", "text": widget.label.text(), "message": widget.message, "files": [str(path) for path in widget.files]})
             elif isinstance(widget, AssistantMessage):
                 parts = []
                 for part in widget.parts:
@@ -2416,7 +2466,7 @@ class ChatView(QtWidgets.QWidget):
                         parts.append({"steps": [[title.text(), note.text(), status.state, part.seconds.get(identifier)]
                                                 for identifier, (status, title, note, _) in part.rows.items()]})
                 entries.append({"role": "assistant", "label": widget.caption.text(), "parts": parts,
-                                "stats_data": widget.stats_data, "cost": widget.cost})
+                                "stats_data": widget.stats_data, "cost": widget.cost, "failed": widget.failed})
             elif isinstance(widget, QtWidgets.QLabel):
                 entries.append({"role": "divider", "text": widget.text()})
         return entries[-self.HISTORY_LIMIT:]
@@ -2509,6 +2559,7 @@ class ChatView(QtWidgets.QWidget):
         self.input.setEnabled(not self.read_only)
         self.attach_button.setEnabled(not self.read_only)
         self.update_send_button()
+        self.update_message_actions()
 
     def continue_in_new_chat(self):
         entries = self.history_entries()
@@ -2550,7 +2601,9 @@ class ChatView(QtWidgets.QWidget):
                 continue
             role = entry.get("role")
             if role == "user":
-                user = UserMessage(str(entry.get("text", "")), files=[str(path) for path in entry.get("files") or [] if isinstance(path, str)])
+                message_text = entry.get("message")
+                user = UserMessage(str(entry.get("text", "")), files=[str(path) for path in entry.get("files") or [] if isinstance(path, str)],
+                                   message=message_text if isinstance(message_text, str) else None)
                 self.append(user)
             elif role == "assistant":
                 message = AssistantMessage(self.root, str(entry.get("label") or adapter_for(self.client_id).label), on_link=self.open_link)
@@ -2568,7 +2621,7 @@ class ChatView(QtWidgets.QWidget):
                                     # Saved before steps were timed: keep the time empty.
                                     message.parts[-1].seconds[identifier] = None
                                 message.finish_tool(identifier, step[2] != "failed", "")
-                message.finish(True)
+                message.finish(entry.get("failed") is not True)
                 message.cost = entry.get("cost") if isinstance(entry.get("cost"), (int, float)) else None
                 data = entry.get("stats_data")
                 message.set_stats(data if isinstance(data, dict) and isinstance(data.get("usage", {}), (dict, type(None))) else None)
@@ -2580,6 +2633,65 @@ class ChatView(QtWidgets.QWidget):
         self.empty.hide()
         self.list.insertWidget(self.list.count() - 1, widget)
         self.messages.append(widget)
+        if isinstance(widget, UserMessage):
+            widget.edit_button.clicked.connect(lambda checked=False, user=widget: self.edit_message(user))
+        elif isinstance(widget, AssistantMessage):
+            widget.retry_button.clicked.connect(lambda checked=False, reply=widget: self.retry(reply))
+        self.update_message_actions()
+
+    def update_message_actions(self):
+        """Retry and Edit only while the chat can take a new message: not read-only and no reply running."""
+        allowed = not self.read_only and not self.busy()
+        for widget in self.messages:
+            if isinstance(widget, UserMessage):
+                widget.set_actions_allowed(allowed)
+            elif isinstance(widget, AssistantMessage):
+                widget.actions_allowed = allowed
+                widget.update_stats_row()
+
+    def request_for(self, reply):
+        """The user message a reply answers: the nearest one before it."""
+        index = self.messages.index(reply) if reply in self.messages else -1
+        for widget in reversed(self.messages[:max(0, index)]):
+            if isinstance(widget, UserMessage):
+                return widget
+        return None
+
+    def retry(self, reply):
+        user = self.request_for(reply)
+        if user is None or self.read_only or self.busy():
+            return
+        files = [path for path in user.files if path.is_file()]
+        missing = [path.name for path in user.files if not path.is_file()]
+        if missing:
+            self.log("warning", "Retry without attachments that are gone: " + ", ".join(missing))
+        if user.message or files:
+            self.send_text(user.message, files)
+
+    def edit_message(self, user):
+        """The message goes back into the box to be changed and sent as a new one; a draft already there is kept."""
+        if self.read_only or self.busy():
+            return
+        draft = self.input.toPlainText()
+        cursor = self.input.textCursor()
+        if draft.strip():
+            # Never lose a draft: the earlier message goes below it, selected, so one key replaces or removes it.
+            cursor.movePosition(QtGui.QTextCursor.End)
+            cursor.insertText("\n\n")
+            start = cursor.position()
+            cursor.insertText(user.message)
+            cursor.setPosition(start)
+            cursor.movePosition(QtGui.QTextCursor.End, QtGui.QTextCursor.KeepAnchor)
+        else:
+            self.input.setPlainText(user.message)
+            cursor = self.input.textCursor()
+            cursor.movePosition(QtGui.QTextCursor.End)
+        self.input.setTextCursor(cursor)
+        known = {str(path) for path in self.attachments.files}
+        for path in user.files:
+            if path.is_file() and str(path) not in known:
+                self.attachments.add(path)
+        self.input.setFocus()
 
     def add_divider(self, text):
         label = QtWidgets.QLabel(text)
@@ -2650,6 +2762,9 @@ class ChatView(QtWidgets.QWidget):
         executable = find_executable(adapter_class)
         if executable is None:
             message.add_banner("{0} was not found on this computer. Install it from {1}, sign in, then connect it in AI Client Setup.".format(adapter_class.label, adapter_class.install_url), "error")
+            message.finish(False)
+            self.update_message_actions()
+            self.save_history()
             return
         state = self.client.client_state(self.client_id) if hasattr(self.client, "client_state") else "configured"
         if state not in ("configured", "unknown", "checking"):
@@ -2664,7 +2779,10 @@ class ChatView(QtWidgets.QWidget):
             self.run = AgentRun(adapter, executable, prompt, self.session, system, Path(getattr(self.client, "state_directory", self.root)) / "chat")
         except Exception as error:
             message.add_banner("Could not start {}: {}".format(adapter_class.label, error), "error")
+            message.finish(False)
             self.run = None
+            self.update_message_actions()
+            self.save_history()
             return
         self.log("info", "Chat message sent to " + adapter_class.label)
         self.context_note = ""
@@ -2755,6 +2873,7 @@ class ChatView(QtWidgets.QWidget):
         self.set_running(False)
 
     def set_running(self, running):
+        self.update_message_actions()
         self.picker.setEnabled(not running)
         self.history_button.setEnabled(not running)
         self.model_picker.setEnabled(not running)

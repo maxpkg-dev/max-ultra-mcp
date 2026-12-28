@@ -167,7 +167,59 @@ def run():
         view.client_id = "claudeCode"
         assert chat.SETUP_LINK in view.empty_label.text()
         assert view.run is None and not ScriptedRun.started
+        # The failed reply offers Retry, which sends the same text once the agent is there; the text was not lost.
+        failed = view.messages[-1]
+        application.processEvents()
+        assert failed.failed and failed.retry_button.isVisibleTo(view) and "same message" in failed.retry_button.toolTip()
         chat.find_executable = lambda adapter: "claude.exe"
+        users_before = len([widget for widget in view.messages if isinstance(widget, UserMessage)])
+        failed.retry_button.click()
+        assert ScriptedRun.started[-1][0] == "Hello" and len([widget for widget in view.messages if isinstance(widget, UserMessage)]) == users_before + 1
+        # While a reply runs neither Retry nor Edit is offered.
+        assert not failed.retry_button.isVisibleTo(view) and not view.messages[0].actions_allowed
+        pump(application, view)
+        assert failed.retry_button.isVisibleTo(view) and view.messages[0].actions_allowed and not view.messages[-1].failed
+        assert not view.messages[-1].retry_button.isVisibleTo(view)
+        # A stopped reply can be retried too.
+        view.input.setPlainText("Stop me")
+        view.send()
+        view.stop()
+        pump(application, view)
+        assert view.messages[-1].failed and view.messages[-1].retry_button.isVisibleTo(view)
+        view.messages[-1].retry_button.click()
+        assert ScriptedRun.started[-1][0] == "Stop me"
+        pump(application, view)
+        # Edit puts the text and attachments back without sending; a draft in the box is kept.
+        attached = Path(tempfile.mkdtemp()) / "plan.txt"
+        attached.write_text("plan", encoding="utf-8")
+        view.attachments.add(attached)
+        view.input.setPlainText("Use this plan")
+        view.send()
+        pump(application, view)
+        sent = [widget for widget in view.messages if isinstance(widget, UserMessage)][-1]
+        assert sent.message == "Use this plan" and sent.label.text().endswith("Attached: plan.txt")
+        assert "new message" in sent.edit_button.toolTip() and "stays as it is" in sent.edit_button.toolTip()
+        started = len(ScriptedRun.started)
+        sent.edit_button.click()
+        assert view.input.toPlainText() == "Use this plan" and [Path(path) for path in view.attachments.files] == [attached]
+        assert len(ScriptedRun.started) == started
+        view.attachments.take()
+        view.input.setPlainText("My draft")
+        sent.edit_button.click()
+        assert view.input.toPlainText() == "My draft\n\nUse this plan" and view.input.textCursor().selectedText() == "Use this plan"
+        sent.edit_button.click()
+        assert [Path(path) for path in view.attachments.files] == [attached]
+        view.input.clear()
+        view.attachments.take()
+        # Saved chats keep the typed text and the failed state.
+        entries = view.history_entries()
+        assert any(entry.get("message") == "Use this plan" for entry in entries) and any(entry.get("failed") for entry in entries)
+        assert chat.strip_caption("Attached: plan.txt", [attached]) == "" and chat.strip_caption("Hi\n\nAttached: plan.txt", [attached]) == "Hi"
+        # A read-only chat offers neither.
+        view.set_read_only("Gone.")
+        assert not failed.retry_button.isVisibleTo(view) and not sent.actions_allowed
+        view.set_read_only("")
+        assert failed.retry_button.isVisibleTo(view) and sent.actions_allowed
         # A read-only suggestion is sent at once; one that changes the scene asks first and Cancel sends nothing.
         view.new_chat()
         started = len(ScriptedRun.started)
@@ -315,7 +367,7 @@ def run():
             writing.finish(True)
             assert not writing.copy_button.isHidden()
             silent = chat.AssistantMessage(ROOT, "Claude Code")
-            silent.finish(False)
+            silent.finish(True)
             assert silent.copy_button.isHidden() and silent.stats.isHidden()
             # Agent text: Copy (the selection), Copy Message, Select All, Copy Chat; over a link also Copy Link.
             segments = [widget for part in answer.parts if isinstance(part, chat.TextPart) for widget in part.widgets]

@@ -232,6 +232,8 @@ python/max_ultra/installation.py
 assets/obsolete-1.4.7.json
 assets/icons/grip-vertical.svg
 assets/icons/history.svg
+assets/icons/pencil.svg
+assets/icons/rotate-ccw.svg
 scripts/maxpkg-install.py
 maxpkg-files.txt
 skills/max-ultra-mcp/skill.json
