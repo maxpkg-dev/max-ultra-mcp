@@ -438,12 +438,125 @@ class Codex(Adapter):
         return []
 
 
+# OpenCode 2.6 prints one provider/model per line for `opencode models`; the provider ends at the first slash.
+OPENCODE_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*/[A-Za-z0-9._:@+/-]+$")
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+LOCAL_PROVIDERS = {"ollama": "Ollama", "lmstudio": "LM Studio", "lm-studio": "LM Studio", "vllm": "vLLM", "llama.cpp": "llama.cpp",
+                   "llamacpp": "llama.cpp", "local": "Local"}
+
+
+def parse_opencode_models(text):
+    """Model ids from `opencode models`, local ones first; anything that is not a plain provider/model line is skipped."""
+    found = []
+    for line in ANSI_ESCAPE.sub("", str(text or "")).splitlines():
+        line = line.strip()
+        if OPENCODE_MODEL.match(line) and not UNSAFE_FOR_SHIM.search(line) and line not in found:
+            found.append(line)
+    local = [model for model in found if model.split("/", 1)[0].lower() in LOCAL_PROVIDERS]
+    return local + [model for model in found if model not in local]
+
+
+def opencode_model_label(model):
+    provider, _, name = model.partition("/")
+    local = LOCAL_PROVIDERS.get(provider.lower())
+    return "{} ({}, local)".format(name, local) if local else "{} ({})".format(name, provider)
+
+
+class ModelListing:
+    """`opencode models --standalone` as a hidden owned process on a worker thread, once per session, with a timeout.
+    The standalone server lives only for that command, so no OpenCode service is left running."""
+    TIMEOUT = 45
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = "idle"
+        self.models = []
+        self.error = ""
+        self.thread = None
+
+    def snapshot(self):
+        with self.lock:
+            return self.state, list(self.models), self.error
+
+    def start(self, executable=None, launcher=None, timeout=None):
+        with self.lock:
+            if self.state == "loading":
+                return False
+            self.state, self.error = "loading", ""
+        self.thread = threading.Thread(target=self._run, args=(executable, launcher, timeout or self.TIMEOUT), name="MaxUltraOpenCodeModels", daemon=True)
+        self.thread.start()
+        return True
+
+    def _finish(self, models, error):
+        with self.lock:
+            self.models = models
+            self.error = error
+            self.state = "ready" if models else "failed"
+
+    def _run(self, executable, launcher, timeout):
+        executable = executable or find_executable(OpenCode)
+        if not executable:
+            self._finish([], "OpenCode was not found on this computer.")
+            return
+        process = None
+        try:
+            process = (launcher or start_piped)([executable, "models", "--standalone"], os.path.expanduser("~"), dict(os.environ))
+            try:
+                process.stdin.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+            output, errors = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self._kill(process)
+            self._finish([], "OpenCode did not list its models within {} seconds.".format(timeout))
+            return
+        except (OSError, ValueError) as error:
+            self._kill(process)
+            self._finish([], "OpenCode could not list its models: {}".format(error))
+            return
+        finally:
+            job = getattr(process, "owned_job", None)
+            if job is not None:
+                try:
+                    job.close()
+                except Exception:
+                    pass
+        models = parse_opencode_models(output.decode("utf-8", "replace") if isinstance(output, bytes) else output)
+        if models:
+            self._finish(models, "")
+        else:
+            detail = first_line(errors.decode("utf-8", "replace") if isinstance(errors, bytes) else (errors or ""))
+            self._finish([], "OpenCode listed no models" + (": " + detail if detail else ". Connect a provider or start Ollama, then refresh."))
+
+    @staticmethod
+    def _kill(process):
+        if process is None:
+            return
+        try:
+            process.kill()
+            process.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+OPENCODE_MODELS = ModelListing()
+
+
 class OpenCode(Adapter):
     identifier, label, executable = "opencode", "OpenCode", "opencode"
     install_url = "https://opencode.ai/download"
 
+    @classmethod
+    def models(cls, resolved=None):
+        # Auto passes no --model: OpenCode keeps the session's model, then its configured one.
+        _, models, _ = OPENCODE_MODELS.snapshot()
+        return [("", "Auto")] + [(model, opencode_model_label(model)) for model in models]
+
     def command(self, executable, prompt, session, system):
         arguments = [executable, "run", "--format", "json"] + (["--session", session] if session else [])
+        if self.model:
+            # Its own argument, also when a session resumes; the shim check covers it like any other argument.
+            arguments += ["--model", self.model]
         return arguments
 
     def prepare(self, prompt, session, system):

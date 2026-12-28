@@ -16,6 +16,7 @@ from .qt import QtCore, QtGui, QtWidgets, QtSvg, Qt
 from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE, DONATE_STYLE
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
 from .chat_history import ChatStore, chat_title, transcript
+from .agents import OPENCODE_MODELS
 from .agents import ADAPTERS, ATTACHMENT_HEADER, CODEX_PRICES, EFFORT_LABELS, REFERENCE_MODEL, codex_model, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
@@ -627,6 +628,17 @@ class MiniCombo(ThemedComboBox):
         self.setFixedHeight(height)
         self.view().setMinimumWidth(metrics_width(self, [self.itemText(index) for index in range(self.count())]) + 36)
         self.fit_width()
+
+    def showPopup(self):
+        """The list is as wide as its longest entry, as far as the window allows, so long model names stay readable."""
+        font = QtGui.QFont(self.font())
+        font.setPointSizeF(self.points)
+        metrics = QtGui.QFontMetrics(font)
+        measure = metrics.horizontalAdvance if hasattr(metrics, "horizontalAdvance") else metrics.width
+        widest = max([measure(self.itemText(index)) for index in range(self.count())] or [0]) + 40
+        room = max(self.width(), self.window().width() - self.mapTo(self.window(), QtCore.QPoint(0, 0)).x() - 8)
+        self.view().setMinimumWidth(min(widest, room))
+        super().showPopup()
 
     def paintEvent(self, event):
         QtWidgets.QComboBox.paintEvent(self, event)
@@ -2265,21 +2277,65 @@ class ChatView(QtWidgets.QWidget):
         settings = getattr(self.client, "settings", None)
         return settings.get("chat", key, default) if settings else default
 
+    REFRESH_MODELS = "__refresh__"
+    MODEL_STATUS = "__status__"
+
     def fill_model_pickers(self):
         """Models and effort levels of the selected agent, with the last choice for that agent selected again."""
         adapter = adapter_for(self.client_id)
+        listed = self.client_id == "opencode"
+        if listed and OPENCODE_MODELS.snapshot()[0] == "idle":
+            self.refresh_models()
         self.filling = True
         self.model_picker.clear()
         for value, label in adapter.models(self.resolved_models()):
             self.model_picker.addItem(label, value)
+        tip = "Model the agent uses"
+        if listed:
+            # OpenCode's own list: Auto, the models it reports (local ones first), its state and a refresh entry.
+            state, models, error = OPENCODE_MODELS.snapshot()
+            status = {"loading": "Loading models...", "failed": "No model list"}.get(state)
+            if status:
+                self.model_picker.addItem(status, self.MODEL_STATUS)
+                self.model_picker.model().item(self.model_picker.count() - 1).setEnabled(False)
+            self.model_picker.addItem("Refresh Model List", self.REFRESH_MODELS)
+            if state == "failed":
+                tip = error + " The chat uses OpenCode's own model."
+            elif state == "loading":
+                tip = "OpenCode is listing its models; until then it uses its own model."
+            else:
+                tip = "Model OpenCode uses; Auto keeps its own. Refresh after starting Ollama or another local server."
+        self.model_picker.setToolTip(tip)
         model = self.setting("model_" + self.client_id, adapter.default_model())
-        index = self.model_picker.findData(model)
+        index = self.model_picker.findData(model) if model not in (self.REFRESH_MODELS, self.MODEL_STATUS) else -1
         if index < 0:
+            # A saved model that is no longer listed falls back to the agent's own default.
             index = max(0, self.model_picker.findData(adapter.default_model()))
         self.model_picker.setCurrentIndex(index)
         self.model_picker.setVisible(self.model_picker.count() > 1)
+        self.model_picker.fit_width()
         self.filling = False
         self.fill_effort_picker()
+
+    def refresh_models(self):
+        """List OpenCode's models in the background; the picker fills in when the list arrives."""
+        OPENCODE_MODELS.start()
+        if not hasattr(self, "models_timer"):
+            self.models_timer = QtCore.QTimer(self)
+            self.models_timer.setInterval(300)
+            self.models_timer.timeout.connect(self.check_models)
+        self.models_timer.start()
+
+    def check_models(self):
+        if OPENCODE_MODELS.snapshot()[0] == "loading":
+            return
+        self.models_timer.stop()
+        if self.client_id == "opencode":
+            self.fill_model_pickers()
+
+    def picked_model(self):
+        value = self.model_picker.currentData() or ""
+        return "" if self.model_picker.isHidden() or value in (self.REFRESH_MODELS, self.MODEL_STATUS) else value
 
     def fill_effort_picker(self):
         adapter = adapter_for(self.client_id)
@@ -2298,6 +2354,10 @@ class ChatView(QtWidgets.QWidget):
 
     def choose_model(self, index):
         if getattr(self, "filling", False) or index < 0:
+            return
+        if self.model_picker.itemData(index) == self.REFRESH_MODELS:
+            self.refresh_models()
+            self.fill_model_pickers()
             return
         save = getattr(self.client, "save_setting", None)
         if save:
@@ -2524,7 +2584,9 @@ class ChatView(QtWidgets.QWidget):
     def add_divider(self, text):
         label = QtWidgets.QLabel(text)
         label.setAlignment(Qt.AlignCenter)
-        themes.set_style(label, "color:@muted_text; background:transparent;")
+        label.setWordWrap(True)
+        label.setObjectName("chatDivider")
+        set_font(label, "QLabel { color:@muted_text; background:transparent; }", self.points - 1)
         self.append(label)
 
     def busy(self):
@@ -2593,7 +2655,7 @@ class ChatView(QtWidgets.QWidget):
         if state not in ("configured", "unknown", "checking"):
             message.add_banner("Max Ultra MCP is not connected to {} yet. Open AI Client Setup at the top of the panel and connect it, otherwise the agent cannot reach 3ds Max.".format(adapter_class.label), "warning")
         adapter = adapter_class()
-        adapter.model = self.model_picker.currentData() or "" if not self.model_picker.isHidden() else ""
+        adapter.model = self.picked_model()
         adapter.effort = self.effort_picker.currentData() or "" if not self.effort_picker.isHidden() else ""
         system = SYSTEM_PROMPT.format(year=self.max_year(), pid=os.getpid())
         if self.run is not None:
@@ -2847,6 +2909,9 @@ class ChatView(QtWidgets.QWidget):
 
     def rerender(self):
         set_font(self.input, INPUT_STYLE, self.points)
+        for widget in self.messages:
+            if isinstance(widget, QtWidgets.QLabel) and widget.objectName() == "chatDivider":
+                set_font(widget, "QLabel { color:@muted_text; background:transparent; }", self.points - 1)
         set_font(self.resume_label, "QLabel { color:@muted_text; background:transparent; }", self.points - 1)
         self.queue.set_points(self.points)
         self.attachments.set_points(self.points)

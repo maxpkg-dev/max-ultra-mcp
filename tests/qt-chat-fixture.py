@@ -73,7 +73,7 @@ def run():
     journal = Journal(folder / "journal.sqlite3")
     saved = {}
     callback = lambda *args, **kwargs: None
-    settings = types.SimpleNamespace(get=lambda section, key, default="": saved.get(section, {}).get(key, default) if key == "current" else default,
+    settings = types.SimpleNamespace(get=lambda section, key, default="": saved.get(section, {}).get(key, default) if key in ("current", "model_opencode") else default,
                                      boolean=lambda section, key, default=False: default)
     client = types.SimpleNamespace(root=ROOT, version="Qt preview", journal=journal, status="ok", disposed=True, integration=None,
         ai_status=lambda: ("Claude Code | MCP Ready", "ready"), refresh_agents=callback, donate=callback, show_onboarding=callback,
@@ -89,6 +89,11 @@ def run():
     client.show_onboarding = lambda: opened.append("local" if view.client_id == "opencode" else "cloud")
     original_run, original_find = chat.AgentRun, chat.find_executable
     chat.AgentRun = ScriptedRun
+    # Tests never run the real OpenCode to list its models.
+    listing_starts = []
+    original_listing_start = chat.OPENCODE_MODELS.start
+    chat.OPENCODE_MODELS.start = lambda *args, **kwargs: listing_starts.append(True) or True
+    chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models, chat.OPENCODE_MODELS.error = "ready", ["ollama/qwen3:8b", "openai/gpt-6.1-sol"], ""
     # Tests never look at the real agents' session folders.
     unknown_session = classmethod(lambda cls, session: None)
     original_exists = {adapter: adapter.__dict__.get("session_exists") for adapter in chat.ADAPTERS}
@@ -540,6 +545,43 @@ def run():
         view.send_or_stop()
         assert ScriptedRun.adapters[-1].model == "opus" and ScriptedRun.adapters[-1].effort == "high"
         pump(application, view)
+        # OpenCode lists the models it reports, local ones first, after Auto; then a way to refresh the list.
+        view.picker.setCurrentIndex(view.picker.findData("opencode"))
+        application.processEvents()
+        values = [view.model_picker.itemData(index) for index in range(view.model_picker.count())]
+        assert values == ["", "ollama/qwen3:8b", "openai/gpt-6.1-sol", view.REFRESH_MODELS] and view.model_picker.isVisible()
+        assert view.model_picker.itemText(1) == "qwen3:8b (Ollama, local)" and view.effort_picker.isHidden()
+        view.model_picker.setCurrentIndex(1)
+        assert saved["chat"]["model_opencode"] == "ollama/qwen3:8b"
+        view.input.setPlainText("Use the local model")
+        view.send_or_stop()
+        assert ScriptedRun.adapters[-1].model == "ollama/qwen3:8b"
+        pump(application, view)
+        # Refresh starts a new background listing and keeps the chosen model; the list fills in when it arrives.
+        view.model_picker.setCurrentIndex(view.model_picker.findData(view.REFRESH_MODELS))
+        assert listing_starts and view.model_picker.currentData() == "ollama/qwen3:8b"
+        chat.OPENCODE_MODELS.state = "loading"
+        view.fill_model_pickers()
+        assert view.model_picker.findText("Loading models...") > 0 and "listing" in view.model_picker.toolTip()
+        loading_item = view.model_picker.model().item(view.model_picker.findText("Loading models..."))
+        assert not loading_item.isEnabled()
+        chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models = "ready", ["openai/gpt-6.1-sol"]
+        view.check_models()
+        # The saved local model is gone (Ollama stopped): Auto, and the chat still sends without --model.
+        assert view.model_picker.currentData() == "" and view.model_picker.findData("ollama/qwen3:8b") < 0
+        view.input.setPlainText("Model gone")
+        view.send_or_stop()
+        assert ScriptedRun.adapters[-1].model == ""
+        pump(application, view)
+        # A failed listing says why in the picker and its tooltip; the chat keeps OpenCode's own model.
+        chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models, chat.OPENCODE_MODELS.error = "failed", [], "OpenCode did not list its models within 45 seconds."
+        view.fill_model_pickers()
+        assert [view.model_picker.itemText(index) for index in range(view.model_picker.count())] == ["Auto", "No model list", "Refresh Model List"]
+        assert "within 45 seconds" in view.model_picker.toolTip() and view.picked_model() == ""
+        chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models, chat.OPENCODE_MODELS.error = "ready", ["ollama/qwen3:8b", "openai/gpt-6.1-sol"], ""
+        view.picker.setCurrentIndex(view.picker.findData("claudeCode"))
+        application.processEvents()
+        assert view.model_picker.findData(view.REFRESH_MODELS) < 0
         # Narrow panels keep the scene pills, mode switch and message box usable.
         panel.resize(300, 520)
         application.processEvents()
@@ -587,6 +629,7 @@ def run():
         second.close()
     finally:
         chat.AgentRun, chat.find_executable = original_run, original_find
+        chat.OPENCODE_MODELS.start = original_listing_start
         for adapter, method in original_exists.items():
             if method is None:
                 del adapter.session_exists
