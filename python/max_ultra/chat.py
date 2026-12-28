@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 
 from . import themes
@@ -1250,6 +1251,24 @@ MODE_STYLE = ("QFrame#modeSwitch { background:@recessed_background; border:1px s
               " QFrame#modeSwitch QToolButton:focus { border:1px solid @focus_border; }")
 
 
+def max_is_active():
+    """True while 3ds Max (this Qt application) has the focus of the desktop."""
+    return QtWidgets.QApplication.applicationState() == Qt.ApplicationActive
+
+
+def flash_taskbar(widget):
+    """Flash the 3ds Max taskbar button until Max is activated, without taking the focus."""
+    target = widget.window()
+    # Only inside 3ds Max, where qtmax is already loaded: importing it anywhere else is not safe.
+    if "qtmax" in sys.modules:
+        try:
+            from .qt import max_parent
+            target = max_parent() or target
+        except Exception:
+            pass
+    QtWidgets.QApplication.alert(target, 0)
+
+
 class ModeSwitch(QtWidgets.QFrame):
     """One segmented control, Log and Chat as equal halves; the panel shows one of the two views below it."""
     changed = QtCore.Signal(str)
@@ -1278,7 +1297,26 @@ class ModeSwitch(QtWidgets.QFrame):
             row.addWidget(chip)
         self.mode = "activity"
         self.chips["activity"].setChecked(True)
+        # A small accent dot on Chat: a reply finished while the panel showed the log.
+        self.dot = QtWidgets.QWidget(self.chips["chat"])
+        self.dot.setObjectName("chatAttention")
+        self.dot.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.dot.setAttribute(Qt.WA_StyledBackground, True)
+        self.dot.hide()
         self.set_size(32, 11, False)
+
+    def set_attention(self, on):
+        self.dot.setVisible(bool(on))
+        self.chips["chat"].setToolTip("Chat with your AI agent" + (" - a reply finished" if on else ""))
+        self.place_dot()
+
+    def place_dot(self):
+        chip = self.chips["chat"]
+        edge = max(5, chip.height() // 4)
+        themes.set_style(self.dot, "QWidget#chatAttention { background:@accent; border-radius:%dpx; }" % (edge // 2))
+        self.dot.setFixedSize(edge, edge)
+        inset = max(2, chip.height() // 6)
+        self.dot.move(chip.width() - edge - inset, inset)
 
     def select(self, mode, notify=False):
         mode = mode if mode in self.chips else "activity"
@@ -1307,6 +1345,7 @@ class ModeSwitch(QtWidgets.QFrame):
         for chip in self.chips.values():
             chip.setFixedSize(width, height - 2 * (margin + border))
         self.setFixedWidth(2 * width + margin * 3 + 2 * border)
+        self.place_dot()
 
 
 SUPPORT_STYLE = "QFrame#chatSupport { background:@recessed_background; border:1px solid @field_border; border-radius:6px; } QFrame#chatSupport QLabel { background:transparent; }"
@@ -1887,6 +1926,8 @@ RESUME_STYLE = "QFrame#chatResume { background:@recessed_background; border:1px 
 
 class ChatView(QtWidgets.QWidget):
     """The chat page of the panel. The agent runs as an owned background process; Qt is touched only here."""
+    reply_finished = QtCore.Signal()
+
     def __init__(self, client, parent=None):
         super().__init__(parent)
         self.client = client
@@ -2931,6 +2972,9 @@ class ChatView(QtWidgets.QWidget):
                 self.save_history()
                 if event["ok"] and not event.get("stopped") and self.queue.items:
                     self.pending_next = True
+                else:
+                    # The agent is done, failed, stopped or waits with a paused queue: the user may want to look.
+                    self.reply_finished.emit()
         if self.current is not None:
             self.current.render(self.points)
             for spinner in self.current.findChildren(Spinner):

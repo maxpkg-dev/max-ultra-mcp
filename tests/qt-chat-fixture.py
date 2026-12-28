@@ -118,6 +118,8 @@ def run():
     client.show_onboarding = lambda: opened.append("local" if view.client_id == "opencode" else "cloud")
     original_run, original_find = chat.AgentRun, chat.find_executable
     chat.AgentRun = ScriptedRun
+    # Tests never flash the taskbar.
+    chat.flash_taskbar = lambda widget: None
     # Tests never run the real OpenCode to list its models.
     listing_starts = []
     original_listing_start = chat.OPENCODE_MODELS.start
@@ -220,6 +222,43 @@ def run():
         assert not failed.retry_button.isVisibleTo(view) and not sent.actions_allowed
         view.set_read_only("")
         assert failed.retry_button.isVisibleTo(view) and sent.actions_allowed
+        # A finished reply flashes Max on the taskbar when Max is in the background and marks Chat while the log shows.
+        flashes, active = [], [False]
+        original_active, original_flash = chat.max_is_active, chat.flash_taskbar
+        chat.max_is_active = lambda: active[0]
+        chat.flash_taskbar = lambda widget: flashes.append(widget)
+        try:
+            panel.set_mode("activity")
+            view.input.setPlainText("Work while I look away")
+            view.send()
+            assert not flashes and not panel.mode_switch.dot.isVisibleTo(panel)
+            # Queued messages run on without a signal in between; one signal when the queue is done.
+            view.input.setPlainText("Then this")
+            view.send_or_stop()
+            assert view.queue.items
+            pump(application, view, 40)
+            assert ScriptedRun.started[-1][0] == "Then this" and not view.queue.items and len(flashes) == 1
+            dot = panel.mode_switch.dot
+            assert dot.isVisibleTo(panel) and "reply finished" in panel.mode_switch.chips["chat"].toolTip()
+            chip = panel.mode_switch.chips["chat"]
+            assert chip.rect().contains(dot.geometry()) and dot.width() == dot.height() >= 5
+            panel.mode_switch.chips["chat"].click()
+            application.processEvents()
+            assert not dot.isVisibleTo(panel)
+            # Max active and the chat shown: nothing to signal. A stopped reply signals too.
+            active[0] = True
+            view.input.setPlainText("Quiet")
+            view.send()
+            pump(application, view)
+            assert len(flashes) == 1 and not dot.isVisibleTo(panel)
+            active[0] = False
+            view.input.setPlainText("Stop it")
+            view.send()
+            view.stop()
+            pump(application, view)
+            assert len(flashes) == 2 and not dot.isVisibleTo(panel)
+        finally:
+            chat.max_is_active, chat.flash_taskbar = original_active, original_flash
         # A read-only suggestion is sent at once; one that changes the scene asks first and Cancel sends nothing.
         view.new_chat()
         started = len(ScriptedRun.started)
