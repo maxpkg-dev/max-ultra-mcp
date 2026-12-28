@@ -1197,6 +1197,7 @@ class Panel(Window):
         self.outer.addWidget(self.log, 1)
         self.chat = ChatView(client, self)
         self.chat.hide()
+        self.chat.reply_finished.connect(self.signal_reply)
         self.outer.addWidget(self.chat, 1)
         self.storage_error = QtWidgets.QLabel()
         self.storage_error.setWordWrap(True)
@@ -1251,12 +1252,25 @@ class Panel(Window):
         self.set_mode(settings.get("panel", "mode", "activity") if settings else "activity", persist=False)
         self.donate_button.setFocus(Qt.OtherFocusReason)
 
+    def signal_reply(self):
+        """A reply ended: flash Max on the taskbar when it is in the background, mark Chat when the log is shown. No sound."""
+        from . import chat as chat_module
+        if not chat_module.max_is_active():
+            try:
+                chat_module.flash_taskbar(self)
+            except Exception:
+                pass
+        if self.mode != "chat":
+            self.mode_switch.set_attention(True)
+
     def set_mode(self, mode, persist=True):
         """Show the activity log or the chat in the panel's flexible area."""
         mode = "chat" if mode == "chat" else "activity"
         self.mode = mode
         self.mode_switch.select(mode)
         chat = mode == "chat"
+        if chat:
+            self.mode_switch.set_attention(False)
         self.log.setVisible(not chat)
         self.chat.setVisible(chat)
         QtCore.QTimer.singleShot(0, self.update_minimum_height)

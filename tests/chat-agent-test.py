@@ -207,6 +207,106 @@ class AdapterTests(unittest.TestCase):
         finally:
             shutil.rmtree(str(folder), ignore_errors=True)
 
+    def test_saved_sessions_are_found_in_the_agents_own_folders(self):
+        folder = Path(tempfile.mkdtemp())
+        saved = {name: os.environ.get(name) for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+        try:
+            os.environ["CLAUDE_CONFIG_DIR"] = str(folder / "claude")
+            os.environ["CODEX_HOME"] = str(folder / "codex")
+            self.assertIsNone(ClaudeCode.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            self.assertIsNone(Codex.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            (folder / "claude" / "projects" / "C--work").mkdir(parents=True)
+            (folder / "claude" / "projects" / "C--work" / "0f6e2c1a-1111-2222-3333-444455556666.jsonl").write_text("{}", encoding="utf-8")
+            day = folder / "codex" / "sessions" / "2026" / "12" / "24"
+            day.mkdir(parents=True)
+            (day / "rollout-2026-12-24T10-00-00-0f6e2c1a-1111-2222-3333-444455556666.jsonl").write_text("{}", encoding="utf-8")
+            self.assertTrue(ClaudeCode.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            self.assertTrue(Codex.session_exists("0f6e2c1a-1111-2222-3333-444455556666"))
+            self.assertFalse(ClaudeCode.session_exists("99999999-1111-2222-3333-444455556666"))
+            self.assertFalse(Codex.session_exists("99999999-1111-2222-3333-444455556666"))
+            self.assertFalse(ClaudeCode.session_exists("../escape"))
+            self.assertIsNone(OpenCode.session_exists("ses_abc123456"))
+            self.assertTrue(ClaudeCode.resume_failed("No conversation found with session ID: abc"))
+            self.assertFalse(ClaudeCode.resume_failed("Rate limit reached"))
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            shutil.rmtree(str(folder), ignore_errors=True)
+
+    def test_opencode_model_list_is_parsed_with_local_models_first(self):
+        output = ("\x1b[2mopencode\x1b[0m\nanthropic/claude-sonnet-5-6\nopenai/gpt-6.1-sol\nollama/qwen3:8b\nlmstudio/google/gemma-4-12b\n"
+                  "openai/gpt-6.1-sol\nevil/x\"&calc\nnot a model line\n")
+        models = agents.parse_opencode_models(output)
+        self.assertEqual(models, ["ollama/qwen3:8b", "lmstudio/google/gemma-4-12b", "anthropic/claude-sonnet-5-6", "openai/gpt-6.1-sol"])
+        self.assertEqual(agents.opencode_model_label("ollama/qwen3:8b"), "qwen3:8b (Ollama, local)")
+        self.assertEqual(agents.opencode_model_label("lmstudio/google/gemma-4-12b"), "google/gemma-4-12b (LM Studio, local)")
+        self.assertEqual(agents.opencode_model_label("openai/gpt-6.1-sol"), "gpt-6.1-sol (openai)")
+
+    def standin(self, body):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(folder), True)
+        script = folder / "opencode.cmd"
+        script.write_text("@echo off\r\n" + body + "\r\n", encoding="utf-8")
+        return str(script)
+
+    def test_opencode_models_come_from_a_hidden_standalone_listing(self):
+        commands = []
+        real = agents.start_piped
+        launcher = lambda command, cwd, environment: commands.append(command) or real(command, cwd, environment)
+        listing = agents.ModelListing()
+        executable = self.standin("echo openai/gpt-6.1-sol\r\necho ollama/qwen3:8b")
+        self.assertTrue(listing.start(executable, launcher))
+        listing.thread.join(30)
+        self.assertEqual(commands, [[executable, "models", "--standalone"]])
+        self.assertEqual(listing.snapshot(), ("ready", ["ollama/qwen3:8b", "openai/gpt-6.1-sol"], ""))
+        original = agents.OPENCODE_MODELS
+        agents.OPENCODE_MODELS = listing
+        try:
+            self.assertEqual(OpenCode.models(), [("", "Auto"), ("ollama/qwen3:8b", "qwen3:8b (Ollama, local)"), ("openai/gpt-6.1-sol", "gpt-6.1-sol (openai)")])
+        finally:
+            agents.OPENCODE_MODELS = original
+
+    def test_opencode_listing_failures_keep_the_default(self):
+        empty = agents.ModelListing()
+        empty.start(self.standin("echo Error: no providers 1>&2"))
+        empty.thread.join(30)
+        state, models, error = empty.snapshot()
+        self.assertEqual((state, models), ("failed", []))
+        self.assertIn("no providers", error)
+        slow = agents.ModelListing()
+        started = time.monotonic()
+        slow.start(self.standin("ping -n 20 127.0.0.1 >nul\r\necho openai/late"), timeout=1)
+        slow.thread.join(30)
+        state, models, error = slow.snapshot()
+        self.assertEqual((state, models), ("failed", []))
+        self.assertIn("within 1 seconds", error)
+        self.assertLess(time.monotonic() - started, 15)
+        missing = agents.ModelListing()
+        original = agents.find_executable
+        agents.find_executable = lambda adapter: None
+        try:
+            missing.start()
+            missing.thread.join(10)
+        finally:
+            agents.find_executable = original
+        self.assertEqual(missing.snapshot(), ("failed", [], "OpenCode was not found on this computer."))
+
+    def test_opencode_model_reaches_the_command_and_unsafe_names_are_refused(self):
+        adapter = OpenCode()
+        adapter.model = "lmstudio/google/gemma-4-12b"
+        self.assertEqual(adapter.command("opencode.exe", "", "", "s"), ["opencode.exe", "run", "--format", "json", "--model", "lmstudio/google/gemma-4-12b"])
+        self.assertEqual(adapter.command("opencode.exe", "", "ses_1", "s"), ["opencode.exe", "run", "--format", "json", "--session", "ses_1", "--model", "lmstudio/google/gemma-4-12b"])
+        adapter.model = ""
+        self.assertNotIn("--model", adapter.command("opencode.exe", "", "ses_1", "s"))
+        adapter.model = 'openai/x"&calc'
+        launched = []
+        with self.assertRaises(ValueError):
+            AgentRun(adapter, "C:\\tools\\opencode.cmd", "hi", "", "system", tempfile.gettempdir(), launcher=lambda *args: launched.append(args))
+        self.assertEqual(launched, [])
+
     def test_opencode_events(self):
         adapter = OpenCode()
         lines = [{"type": "step_start", "sessionID": "ses_1", "part": {}},

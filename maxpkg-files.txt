@@ -186,6 +186,7 @@ assets/icons/panel-top-close.svg
 assets/icons/plug-zap.svg
 assets/icons/power.svg
 assets/icons/refresh-cw.svg
+assets/icons/scissors.svg
 assets/icons/search.svg
 assets/icons/settings.svg
 assets/icons/skills.svg
@@ -211,11 +212,13 @@ assets/icons/arrow-left.svg
 assets/icons/folder-open.svg
 assets/icons/file-archive.svg
 assets/icons/trash-2.svg
+assets/icons/viewport-capture.svg
 assets/icons/send.svg
 assets/icons/book-open.svg
 assets/icons/globe.svg
 assets/icons/check.svg
 assets/icons/circle-question-mark.svg
+assets/icons/clipboard-paste.svg
 assets/themes/bindings.json
 assets/themes/graphite.json
 assets/themes/forest.json
@@ -229,6 +232,9 @@ docs/UI_DESIGN.md
 python/max_ultra/installation.py
 assets/obsolete-1.4.7.json
 assets/icons/grip-vertical.svg
+assets/icons/history.svg
+assets/icons/pencil.svg
+assets/icons/rotate-ccw.svg
 scripts/maxpkg-install.py
 maxpkg-files.txt
 skills/max-ultra-mcp/skill.json
@@ -261,6 +267,7 @@ core/community-skills.js
 python/max_ultra/skills_window.py
 python/max_ultra/agents.py
 python/max_ultra/chat.py
+python/max_ultra/chat_history.py
 assets/icons/plus.svg
 assets/icons/square.svg
 assets/icons/mic.svg

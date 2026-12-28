@@ -57,6 +57,35 @@ def pump(application, view, count=20):
         application.processEvents()
 
 
+def options_row_metrics(view):
+    """Visible gaps above and below the row under the message box, and how far each control's ink is off the row's center line."""
+    field = view.field
+    shown = [widget for widget in (view.model_picker, view.effort_picker, view.mic_button) if widget.isVisibleTo(view)]
+    rects = [QtCore.QRect(widget.mapTo(field, QtCore.QPoint(0, 0)), widget.size()) for widget in shown]
+    top = min(rect.top() for rect in rects)
+    bottom = max(rect.bottom() for rect in rects)
+    composer_bottom = view.composer.mapTo(field, QtCore.QPoint(0, view.composer.height() - 1)).y()
+    above = top - composer_bottom - 1
+    below = (field.height() - 1) - bottom - 1
+    image = field.grab().toImage()
+    ratio = image.devicePixelRatio() or 1.0
+    background = image.pixelColor(int(2 * ratio), int((composer_bottom + 2) * ratio))
+    center = (top + bottom + 1) / 2.0
+    offsets = []
+    for rect in rects:
+        if rect.height() != bottom - top + 1:
+            offsets.append(99.0)
+        inked = []
+        for y in range(rect.top(), rect.bottom() + 1):
+            for x in range(rect.left() + 1, rect.right()):
+                color = image.pixelColor(int(x * ratio), int(y * ratio))
+                if abs(color.red() - background.red()) + abs(color.green() - background.green()) + abs(color.blue() - background.blue()) > 90:
+                    inked.append(y)
+                    break
+        offsets.append(((min(inked) + max(inked) + 1) / 2.0 - center) if inked else 99.0)
+    return above, below, offsets
+
+
 def run():
     application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     # Fenced code is split from prose; an unclosed fence while streaming stays code.
@@ -73,7 +102,8 @@ def run():
     journal = Journal(folder / "journal.sqlite3")
     saved = {}
     callback = lambda *args, **kwargs: None
-    settings = types.SimpleNamespace(get=lambda section, key, default="": default, boolean=lambda section, key, default=False: default)
+    settings = types.SimpleNamespace(get=lambda section, key, default="": saved.get(section, {}).get(key, default) if key in ("current", "model_opencode") else default,
+                                     boolean=lambda section, key, default=False: default)
     client = types.SimpleNamespace(root=ROOT, version="Qt preview", journal=journal, status="ok", disposed=True, integration=None,
         ai_status=lambda: ("Claude Code | MCP Ready", "ready"), refresh_agents=callback, donate=callback, show_onboarding=callback,
         reconnect=callback, reconnect_and_refresh=callback, close=callback, show_skills=callback, show_settings=callback, show_about=callback,
@@ -88,6 +118,18 @@ def run():
     client.show_onboarding = lambda: opened.append("local" if view.client_id == "opencode" else "cloud")
     original_run, original_find = chat.AgentRun, chat.find_executable
     chat.AgentRun = ScriptedRun
+    # Tests never flash the taskbar.
+    chat.flash_taskbar = lambda widget: None
+    # Tests never run the real OpenCode to list its models.
+    listing_starts = []
+    original_listing_start = chat.OPENCODE_MODELS.start
+    chat.OPENCODE_MODELS.start = lambda *args, **kwargs: listing_starts.append(True) or True
+    chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models, chat.OPENCODE_MODELS.error = "ready", ["ollama/qwen3:8b", "openai/gpt-6.1-sol"], ""
+    # Tests never look at the real agents' session folders.
+    unknown_session = classmethod(lambda cls, session: None)
+    original_exists = {adapter: adapter.__dict__.get("session_exists") for adapter in chat.ADAPTERS}
+    for adapter in chat.ADAPTERS:
+        adapter.session_exists = unknown_session
     try:
         panel = Panel(client, None)
         panel.resize(760, 860)
@@ -127,7 +169,133 @@ def run():
         view.client_id = "claudeCode"
         assert chat.SETUP_LINK in view.empty_label.text()
         assert view.run is None and not ScriptedRun.started
+        # The failed reply offers Retry, which sends the same text once the agent is there; the text was not lost.
+        failed = view.messages[-1]
+        application.processEvents()
+        assert failed.failed and failed.retry_button.isVisibleTo(view) and "same message" in failed.retry_button.toolTip()
         chat.find_executable = lambda adapter: "claude.exe"
+        users_before = len([widget for widget in view.messages if isinstance(widget, UserMessage)])
+        failed.retry_button.click()
+        assert ScriptedRun.started[-1][0] == "Hello" and len([widget for widget in view.messages if isinstance(widget, UserMessage)]) == users_before + 1
+        # While a reply runs neither Retry nor Edit is offered.
+        assert not failed.retry_button.isVisibleTo(view) and not view.messages[0].actions_allowed
+        pump(application, view)
+        assert failed.retry_button.isVisibleTo(view) and view.messages[0].actions_allowed and not view.messages[-1].failed
+        assert not view.messages[-1].retry_button.isVisibleTo(view)
+        # A stopped reply can be retried too.
+        view.input.setPlainText("Stop me")
+        view.send()
+        view.stop()
+        pump(application, view)
+        assert view.messages[-1].failed and view.messages[-1].retry_button.isVisibleTo(view)
+        view.messages[-1].retry_button.click()
+        assert ScriptedRun.started[-1][0] == "Stop me"
+        pump(application, view)
+        # Edit puts the text and attachments back without sending; a draft in the box is kept.
+        attached = Path(tempfile.mkdtemp()) / "plan.txt"
+        attached.write_text("plan", encoding="utf-8")
+        view.attachments.add(attached)
+        view.input.setPlainText("Use this plan")
+        view.send()
+        pump(application, view)
+        sent = [widget for widget in view.messages if isinstance(widget, UserMessage)][-1]
+        assert sent.message == "Use this plan" and sent.label.text().endswith("Attached: plan.txt")
+        assert "new message" in sent.edit_button.toolTip() and "stays as it is" in sent.edit_button.toolTip()
+        started = len(ScriptedRun.started)
+        sent.edit_button.click()
+        assert view.input.toPlainText() == "Use this plan" and [Path(path) for path in view.attachments.files] == [attached]
+        assert len(ScriptedRun.started) == started
+        view.attachments.take()
+        view.input.setPlainText("My draft")
+        sent.edit_button.click()
+        assert view.input.toPlainText() == "My draft\n\nUse this plan" and view.input.textCursor().selectedText() == "Use this plan"
+        sent.edit_button.click()
+        assert [Path(path) for path in view.attachments.files] == [attached]
+        view.input.clear()
+        view.attachments.take()
+        # Saved chats keep the typed text and the failed state.
+        entries = view.history_entries()
+        assert any(entry.get("message") == "Use this plan" for entry in entries) and any(entry.get("failed") for entry in entries)
+        assert chat.strip_caption("Attached: plan.txt", [attached]) == "" and chat.strip_caption("Hi\n\nAttached: plan.txt", [attached]) == "Hi"
+        # A read-only chat offers neither.
+        view.set_read_only("Gone.")
+        assert not failed.retry_button.isVisibleTo(view) and not sent.actions_allowed
+        view.set_read_only("")
+        assert failed.retry_button.isVisibleTo(view) and sent.actions_allowed
+        # The viewport button attaches the active viewport as a picture, like any attachment, and sends nothing.
+        captured, original_capture = [], chat.capture_viewport
+        def fake_capture(path):
+            captured.append(Path(path))
+            image = QtGui.QImage(64, 40, QtGui.QImage.Format_RGB32)
+            image.fill(0xff3a6ea5)
+            image.save(str(path), "PNG")
+        chat.capture_viewport = fake_capture
+        try:
+            started = len(ScriptedRun.started)
+            assert view.composer_actions.indexOf(view.viewport_button) == view.composer_actions.indexOf(view.attach_button) - 1
+            assert "viewport" in view.viewport_button.toolTip() and "not the screen" in view.viewport_button.toolTip()
+            view.viewport_button.click()
+            assert len(captured) == 1 and captured[0].name.startswith("viewport-") and captured[0].suffix == ".png"
+            assert [Path(path) for path in view.attachments.files] == captured and len(ScriptedRun.started) == started
+            def broken(path):
+                raise RuntimeError("no viewport")
+            chat.capture_viewport = broken
+            view.viewport_button.click()
+            assert [Path(path) for path in view.attachments.files] == captured
+            view.attachments.take()
+            view.set_read_only("Gone.")
+            assert not view.viewport_button.isEnabled()
+            view.set_read_only("")
+            assert view.viewport_button.isEnabled()
+            # It fits a narrow panel: the three buttons stay inside the message box and the input keeps room.
+            for width in (240, 300, 760, 1800):
+                panel.resize(width, 900 if width >= 1800 else 640)
+                application.processEvents()
+                box = view.composer.rect()
+                for button in (view.viewport_button, view.attach_button, view.send_button):
+                    assert box.contains(QtCore.QRect(button.mapTo(view.composer, QtCore.QPoint(0, 0)), button.size())), (width, button.text())
+                assert view.viewport_button.size() == view.attach_button.size() and view.input.width() >= 60, (width, view.input.width())
+            panel.resize(760, 640)
+            application.processEvents()
+        finally:
+            chat.capture_viewport = original_capture
+        # A finished reply flashes Max on the taskbar when Max is in the background and marks Chat while the log shows.
+        flashes, active = [], [False]
+        original_active, original_flash = chat.max_is_active, chat.flash_taskbar
+        chat.max_is_active = lambda: active[0]
+        chat.flash_taskbar = lambda widget: flashes.append(widget)
+        try:
+            panel.set_mode("activity")
+            view.input.setPlainText("Work while I look away")
+            view.send()
+            assert not flashes and not panel.mode_switch.dot.isVisibleTo(panel)
+            # Queued messages run on without a signal in between; one signal when the queue is done.
+            view.input.setPlainText("Then this")
+            view.send_or_stop()
+            assert view.queue.items
+            pump(application, view, 40)
+            assert ScriptedRun.started[-1][0] == "Then this" and not view.queue.items and len(flashes) == 1
+            dot = panel.mode_switch.dot
+            assert dot.isVisibleTo(panel) and "reply finished" in panel.mode_switch.chips["chat"].toolTip()
+            chip = panel.mode_switch.chips["chat"]
+            assert chip.rect().contains(dot.geometry()) and dot.width() == dot.height() >= 5
+            panel.mode_switch.chips["chat"].click()
+            application.processEvents()
+            assert not dot.isVisibleTo(panel)
+            # Max active and the chat shown: nothing to signal. A stopped reply signals too.
+            active[0] = True
+            view.input.setPlainText("Quiet")
+            view.send()
+            pump(application, view)
+            assert len(flashes) == 1 and not dot.isVisibleTo(panel)
+            active[0] = False
+            view.input.setPlainText("Stop it")
+            view.send()
+            view.stop()
+            pump(application, view)
+            assert len(flashes) == 2 and not dot.isVisibleTo(panel)
+        finally:
+            chat.max_is_active, chat.flash_taskbar = original_active, original_flash
         # A read-only suggestion is sent at once; one that changes the scene asks first and Cancel sends nothing.
         view.new_chat()
         started = len(ScriptedRun.started)
@@ -234,7 +402,8 @@ def run():
         # The conversation survives a restart: a new chat view shows it and resumes the same agent session.
         saved_session = view.session
         saved_count = len(view.messages)
-        assert saved_count and (folder / "chat" / "history.json").is_file()
+        assert saved_count and view.chat_id and (folder / "chat" / "chats" / (view.chat_id + ".json")).is_file()
+        assert not (folder / "chat" / "history.json").exists() and saved["chat"]["current"] == view.chat_id
         restored = chat.ChatView(client, None)
         assert len(restored.messages) == saved_count and restored.session == saved_session and not restored.empty.isVisible()
         assert any(isinstance(widget, chat.AssistantMessage) and "Table" in widget.plain_text() for widget in restored.messages)
@@ -242,8 +411,217 @@ def run():
         assert any("tokens" in widget.stats_text() for widget in restored.messages if isinstance(widget, chat.AssistantMessage))
         assert any(clock.text().endswith(" s") for widget in restored.messages if isinstance(widget, chat.AssistantMessage)
                    for part in widget.parts if isinstance(part, chat.ToolSteps) for clock in part.clocks.values())
+        assert restored.chat_id == view.chat_id
         restored.dispose()
         restored.deleteLater()
+        # Copy buttons and the conversation's menu put exactly the right text on the clipboard; the user's clipboard comes back.
+        clipboard = QtWidgets.QApplication.clipboard()
+        kept_clipboard = clipboard.mimeData()
+        kept_clipboard = {fmt: bytes(kept_clipboard.data(fmt)) for fmt in kept_clipboard.formats()} if kept_clipboard is not None else {}
+        labels = lambda menu: [item.text() for item in menu.actions() if not item.isSeparator()]
+        pick = lambda menu, label: [item for item in menu.actions() if item.text() == label][0].trigger()
+        try:
+            answer = [widget for widget in view.messages if isinstance(widget, chat.AssistantMessage) and "Table" in widget.plain_text()][-1]
+            user = [widget for widget in view.messages if isinstance(widget, UserMessage)][-1]
+            assert not answer.copy_button.isHidden() and answer.copy_button.height() == answer.badges[0].height() or answer.copy_button.height() >= 14
+            answer.copy_button.click()
+            assert clipboard.text() == answer.plain_text() and "```maxscript" in clipboard.text() and "Material not found" not in clipboard.text()
+            assert answer.copy_button.text() == "Copied" and answer.stats_layout.indexOf(answer.copy_button) == 0
+            assert user.copy_button.isHidden() and user.copy_button.sizePolicy().retainSizeWhenHidden()
+            user.enterEvent(QtGui.QEnterEvent(QtCore.QPointF(2, 2), QtCore.QPointF(2, 2), QtCore.QPointF(2, 2)) if hasattr(QtGui, "QEnterEvent") else QtCore.QEvent(QtCore.QEvent.Enter))
+            assert not user.copy_button.isHidden()
+            user.copy_button.click()
+            assert clipboard.text() == user.label.text()
+            user.leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
+            assert user.copy_button.isHidden()
+            # No copy while a reply is still being written, and none for a reply without text.
+            writing = chat.AssistantMessage(ROOT, "Claude Code")
+            writing.set_running(True)
+            writing.add_text("Half an answer")
+            writing.update_stats_row()
+            assert writing.copy_button.isHidden()
+            writing.finish(True)
+            assert not writing.copy_button.isHidden()
+            silent = chat.AssistantMessage(ROOT, "Claude Code")
+            silent.finish(True)
+            assert silent.copy_button.isHidden() and silent.stats.isHidden()
+            # Agent text: Copy (the selection), Copy Message, Select All, Copy Chat; over a link also Copy Link.
+            segments = [widget for part in answer.parts if isinstance(part, chat.TextPart) for widget in part.widgets]
+            markdown = segments[0]
+            markdown.selectAll()
+            point = markdown.viewport().mapToGlobal(QtCore.QPoint(2, 2))
+            menu = view.build_context_menu(markdown.viewport(), point)
+            assert labels(menu) == ["Copy", "Copy Message", "Select All", "Copy Chat"]
+            assert all(item.icon().isNull() is False for item in menu.actions() if not item.isSeparator())
+            pick(menu, "Copy")
+            assert clipboard.text() and clipboard.text() in markdown.toPlainText()
+            pick(menu, "Copy Message")
+            assert clipboard.text() == answer.plain_text()
+            menu.deleteLater()
+            linked = [widget for widget in segments if isinstance(widget, chat.MarkdownSegment) and "the site" in widget.toPlainText()][0]
+            found = linked.document().find("the site")
+            cursor = QtGui.QTextCursor(linked.document())
+            cursor.setPosition(found.selectionStart() + 2)
+            spot = linked.cursorRect(cursor).center()
+            menu = view.build_context_menu(linked.viewport(), linked.viewport().mapToGlobal(spot))
+            assert "Copy Link" in labels(menu) and "Copy" not in labels(menu)
+            pick(menu, "Copy Link")
+            assert clipboard.text() == "https://3dground.net"
+            menu.deleteLater()
+            # A code block adds Copy Code; tool steps and empty space offer only what applies there.
+            code = [widget for widget in segments if isinstance(widget, chat.CodeSegment)][0]
+            menu = view.build_context_menu(code.editor.viewport(), code.editor.viewport().mapToGlobal(QtCore.QPoint(3, 3)))
+            assert labels(menu) == ["Copy Code", "Copy Message", "Select All", "Copy Chat"]
+            pick(menu, "Copy Code")
+            assert clipboard.text() == code.source and "wirecolor" in clipboard.text()
+            pick(menu, "Select All")
+            assert code.editor.textCursor().selectedText().replace("\u2029", "\n") == code.source
+            menu.deleteLater()
+            steps = [part for part in answer.parts if isinstance(part, chat.ToolSteps)][0]
+            menu = view.build_context_menu(steps, steps.mapToGlobal(QtCore.QPoint(3, 3)))
+            assert labels(menu) == ["Copy Message", "Copy Chat"]
+            menu.deleteLater()
+            menu = view.build_context_menu(view.content, view.content.mapToGlobal(QtCore.QPoint(1, 1)))
+            assert labels(menu) == ["Copy Chat"]
+            pick(menu, "Copy Chat")
+            whole = clipboard.text()
+            assert whole.startswith("**You**") and "**Claude Code**" in whole and answer.plain_text() in whole and user.label.text() in whole
+            assert "Material not found" not in whole and "tokens" not in whole
+            menu.deleteLater()
+            # A user message: Copy Message and Select All of its text.
+            menu = view.build_context_menu(user.label, user.label.mapToGlobal(QtCore.QPoint(2, 2)))
+            assert labels(menu) == ["Copy Message", "Select All", "Copy Chat"]
+            pick(menu, "Select All")
+            assert user.label.selectedText() == user.label.text()
+            pick(menu, "Copy Message")
+            assert clipboard.text() == user.label.text()
+            menu.deleteLater()
+            menu = view.build_context_menu(user.label, user.label.mapToGlobal(QtCore.QPoint(2, 2)))
+            assert labels(menu) == ["Copy", "Copy Message", "Select All", "Copy Chat"]
+            menu.deleteLater()
+            # The message box: Cut, Copy, Paste, Select All; Paste still attaches files instead of typing paths.
+            view.input.setPlainText("hello there")
+            view.input.selectAll()
+            menu = view.input.edit_menu(ROOT)
+            assert labels(menu) == ["Cut", "Copy", "Paste", "Select All"]
+            pick(menu, "Copy")
+            assert clipboard.text() == "hello there"
+            menu.deleteLater()
+            attachment = folder / "pasted-from-menu.txt"
+            attachment.write_text("notes", encoding="utf-8")
+            data = QtCore.QMimeData()
+            data.setUrls([QtCore.QUrl.fromLocalFile(str(attachment))])
+            clipboard.setMimeData(data)
+            view.input.setPlainText("")
+            menu = view.input.edit_menu(ROOT)
+            assert [item.isEnabled() for item in menu.actions() if not item.isSeparator()] == [False, False, True, False]
+            pick(menu, "Paste")
+            assert [Path(path).name for path in view.attachments.files] == ["pasted-from-menu.txt"] and view.input.toPlainText() == ""
+            view.attachments.take()
+            menu.deleteLater()
+            # A read-only chat from the history keeps the menu without anything that edits.
+            view.input.setPlainText("draft")
+            view.input.selectAll()
+            view.set_read_only("Claude Code no longer has this conversation.")
+            menu = view.input.edit_menu(ROOT)
+            assert "Paste" not in labels(menu) and not [item for item in menu.actions() if item.text() == "Cut"][0].isEnabled()
+            menu.deleteLater()
+            assert "Copy Chat" in labels(view.build_context_menu(view.content, view.content.mapToGlobal(QtCore.QPoint(1, 1))))
+            view.set_read_only("")
+            view.input.setPlainText("")
+        finally:
+            restored_data = QtCore.QMimeData()
+            for fmt, payload in kept_clipboard.items():
+                restored_data.setData(fmt, QtCore.QByteArray(payload))
+            clipboard.setMimeData(restored_data)
+        # New Chat keeps the old chat in History; a click there reopens it and the next message resumes its session.
+        first_id = view.chat_id
+        assert len(view.store.entries()) >= 1
+        # The earlier parts of this test left more saved chats; keep only this one.
+        for entry in view.store.entries():
+            if entry["id"] != first_id:
+                view.store.delete(entry["id"])
+        assert len(view.store.entries()) == 1
+        view.new_chat()
+        assert view.chat_id == "" and not view.messages and len(view.store.entries()) == 1 and saved["chat"]["current"] == ""
+        view.input.setPlainText("Make a chair\nwith four legs")
+        view.send_or_stop()
+        pump(application, view)
+        second_id = view.chat_id
+        assert second_id and second_id != first_id and [entry["id"] for entry in view.store.entries()] == [second_id, first_id]
+        assert view.store.entries()[0]["title"] == "Make a chair" and view.store.entries()[0]["client"] == "claudeCode"
+        view.show_history()
+        application.processEvents()
+        popup = view.history_popup
+        assert popup.isVisible() and [row.entry["id"] for row in popup.rows] == [second_id, first_id]
+        assert popup.rows[0].property("current") is True and popup.rows[1].property("current") is False
+        assert popup.width() <= view.field.width() and "Claude Code" in popup.rows[0].meta.text() and popup.count.text() == "2 chats"
+        assert not popup.search.isVisible() and not popup.rows[0].delete.isVisible()
+        popup.choose(first_id)
+        application.processEvents()
+        assert not popup.isVisible() and view.chat_id == first_id and len(view.messages) == saved_count
+        assert view.session == saved_session and not view.read_only and not view.resume_bar.isVisible() and saved["chat"]["current"] == first_id
+        count = len(ScriptedRun.started)
+        view.input.setPlainText("Continue")
+        view.send_or_stop()
+        pump(application, view)
+        assert ScriptedRun.started[count][1] == saved_session and view.store.entries()[0]["id"] == first_id
+        popup.show_for(view.history_button)
+        popup.search.setText("chair")
+        assert [row.entry["id"] for row in popup.rows] == [second_id]
+        popup.search.setText("nothing like this")
+        assert not popup.rows and popup.empty.isVisible() and "match" in popup.empty.text()
+        popup.hide()
+        # A chat whose agent session is gone stays readable and goes on in a new chat that gets it as context.
+        chat.adapter_for("claudeCode").session_exists = classmethod(lambda cls, session: False)
+        view.open_chat(second_id)
+        assert view.read_only and view.resume_bar.isVisible() and not view.input.isEnabled() and not view.send_button.isEnabled()
+        assert "no longer has this conversation" in view.resume_label.text()
+        chat.adapter_for("claudeCode").session_exists = unknown_session
+        view.resume_button.click()
+        assert not view.read_only and view.chat_id == "" and view.session == "" and "Make a chair" in view.context_note
+        view.input.setPlainText("Go on")
+        view.send_or_stop()
+        pump(application, view)
+        prompt, session, _ = ScriptedRun.started[-1]
+        assert "Earlier conversation" in prompt and "Make a chair" in prompt and session == "" and view.context_note == ""
+        third_id = view.chat_id
+        assert len(view.store.entries()) == 3 and view.store.entries()[0]["id"] == third_id
+        # Delete asks first inside the list and says the agents keep their own sessions; Keep cancels.
+        popup.show_for(view.history_button)
+        row = [row for row in popup.rows if row.entry["id"] == second_id][0]
+        popup.ask_delete(row.entry)
+        assert popup.confirm.isVisible() and "keep their own sessions" in popup.confirm_text.text() and "Make a chair" in popup.confirm_text.text()
+        popup.keep_button.click()
+        assert not popup.confirm.isVisible() and len(view.store.entries()) == 3
+        popup.ask_delete(row.entry)
+        popup.delete_button.click()
+        assert second_id not in [entry["id"] for entry in view.store.entries()] and not (folder / "chat" / "chats" / (second_id + ".json")).exists()
+        assert view.chat_id == third_id and len(popup.rows) == 2
+        # Deleting the open chat empties the view; Clear History removes every chat after its own confirmation.
+        popup.ask_delete([row for row in popup.rows if row.entry["id"] == third_id][0].entry)
+        popup.delete_button.click()
+        assert view.chat_id == "" and not view.messages and view.empty.isVisible()
+        popup.ask_delete(None)
+        assert popup.delete_button.text() == "Delete All" and "Delete all 1 chat " in popup.confirm_text.text()
+        popup.delete_button.click()
+        assert view.store.entries() == [] and not list((folder / "chat" / "chats").glob("*.json")) and popup.empty.isVisible()
+        assert not popup.clear_button.isVisible() and "No saved chats" in popup.empty.text()
+        popup.hide()
+        # History keeps the newest chats up to its limit, and a 1.9 conversation becomes the first saved chat.
+        limited = chat.ChatStore(folder / "limited", limit=3)
+        for number in range(5):
+            limited.save({"client": "openai", "session": "", "messages": [{"role": "user", "text": "Task %d" % number}]})
+        assert [entry["title"] for entry in limited.entries()] == ["Task 4", "Task 3", "Task 2"] and len(list((folder / "limited" / "chats").glob("*.json"))) == 3
+        legacy = folder / "legacy" / "history.json"
+        legacy.parent.mkdir()
+        legacy.write_text('{"version": 1, "client": "openai", "session": "abc-123", "messages": [{"role": "user", "text": "Old one"}]}', encoding="utf-8")
+        migrated = chat.ChatStore(folder / "legacy")
+        identifier = migrated.migrate(legacy)
+        assert identifier and not legacy.exists() and migrated.entries()[0]["title"] == "Old one" and migrated.load(identifier)["session"] == "abc-123"
+        (folder / "legacy" / "index.json").write_text("not json", encoding="utf-8")
+        assert [entry["id"] for entry in migrated.entries()] == [identifier]
+        assert chat.format_when(0, now=86400 * 400).endswith("1970") and chat.format_when(1000, now=1000).startswith("Today")
         # Suggestion chips are pills: the radius is half their height.
         assert all("border-radius:%dpx" % (chip.height() // 2) in chip.styleSheet() for chip in view.suggestions)
         # Messages written while the agent works wait in a queue: removable, sent one by one, paused by Stop.
@@ -324,6 +702,65 @@ def run():
         view.send_or_stop()
         assert ScriptedRun.adapters[-1].model == "opus" and ScriptedRun.adapters[-1].effort == "high"
         pump(application, view)
+        # OpenCode lists the models it reports, local ones first, after Auto; then a way to refresh the list.
+        view.picker.setCurrentIndex(view.picker.findData("opencode"))
+        application.processEvents()
+        values = [view.model_picker.itemData(index) for index in range(view.model_picker.count())]
+        assert values == ["", "ollama/qwen3:8b", "openai/gpt-6.1-sol", view.REFRESH_MODELS] and view.model_picker.isVisible()
+        assert view.model_picker.itemText(1) == "qwen3:8b (Ollama, local)" and view.effort_picker.isHidden()
+        view.model_picker.setCurrentIndex(1)
+        assert saved["chat"]["model_opencode"] == "ollama/qwen3:8b"
+        view.input.setPlainText("Use the local model")
+        view.send_or_stop()
+        assert ScriptedRun.adapters[-1].model == "ollama/qwen3:8b"
+        pump(application, view)
+        # Refresh starts a new background listing and keeps the chosen model; the list fills in when it arrives.
+        view.model_picker.setCurrentIndex(view.model_picker.findData(view.REFRESH_MODELS))
+        assert listing_starts and view.model_picker.currentData() == "ollama/qwen3:8b"
+        chat.OPENCODE_MODELS.state = "loading"
+        view.fill_model_pickers()
+        assert view.model_picker.findText("Loading models...") > 0 and "listing" in view.model_picker.toolTip()
+        loading_item = view.model_picker.model().item(view.model_picker.findText("Loading models..."))
+        assert not loading_item.isEnabled()
+        chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models = "ready", ["openai/gpt-6.1-sol"]
+        view.check_models()
+        # The saved local model is gone (Ollama stopped): Auto, and the chat still sends without --model.
+        assert view.model_picker.currentData() == "" and view.model_picker.findData("ollama/qwen3:8b") < 0
+        view.input.setPlainText("Model gone")
+        view.send_or_stop()
+        assert ScriptedRun.adapters[-1].model == ""
+        pump(application, view)
+        # A failed listing says why in the picker and its tooltip; the chat keeps OpenCode's own model.
+        chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models, chat.OPENCODE_MODELS.error = "failed", [], "OpenCode did not list its models within 45 seconds."
+        view.fill_model_pickers()
+        assert [view.model_picker.itemText(index) for index in range(view.model_picker.count())] == ["Auto", "No model list", "Refresh Model List"]
+        assert "within 45 seconds" in view.model_picker.toolTip() and view.picked_model() == ""
+        chat.OPENCODE_MODELS.state, chat.OPENCODE_MODELS.models, chat.OPENCODE_MODELS.error = "ready", ["ollama/qwen3:8b", "openai/gpt-6.1-sol"], ""
+        view.picker.setCurrentIndex(view.picker.findData("claudeCode"))
+        application.processEvents()
+        assert view.model_picker.findData(view.REFRESH_MODELS) < 0
+        # The row under the message box is centered in its strip at every size tier, with two pickers, one or none.
+        for width in (240, 300, 420, 760, 1400, 1800):
+            panel.resize(width, 900 if width >= 1800 else 640)
+            for case in ("claudeCode", "opencode", "none"):
+                view.picker.setCurrentIndex(view.picker.findData("opencode" if case == "none" else case))
+                if case == "opencode":
+                    view.model_picker.setCurrentIndex(0)
+                if case == "none":
+                    view.model_picker.hide()
+                    view.effort_picker.hide()
+                for _ in range(3):
+                    application.processEvents()
+                above, below, offsets = options_row_metrics(view)
+                expected = [2, 1, 0][["claudeCode", "opencode", "none"].index(case)]
+                shown = [widget for widget in (view.model_picker, view.effort_picker) if widget.isVisibleTo(view)]
+                assert len(shown) == expected, (width, case, len(shown))
+                assert above == below and above >= 3, (width, case, above, below)
+                # Ink of text without descenders, arrows and the microphone glyph share the row's center line.
+                assert all(abs(offset) <= 1.0 for offset in offsets), (width, case, offsets)
+        view.picker.setCurrentIndex(view.picker.findData("claudeCode"))
+        panel.resize(760, 640)
+        application.processEvents()
         # Narrow panels keep the scene pills, mode switch and message box usable.
         panel.resize(300, 520)
         application.processEvents()
@@ -371,6 +808,12 @@ def run():
         second.close()
     finally:
         chat.AgentRun, chat.find_executable = original_run, original_find
+        chat.OPENCODE_MODELS.start = original_listing_start
+        for adapter, method in original_exists.items():
+            if method is None:
+                del adapter.session_exists
+            else:
+                adapter.session_exists = method
         journal.close()
     print("qt chat fixture passed")
 
