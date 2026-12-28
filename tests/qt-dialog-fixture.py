@@ -364,7 +364,7 @@ def run():
         assert not onboarding.elapsed.isVisible()
         # Text that matters stands in a tinted group: red for errors, amber when something is left to do, green when ready.
         saved = (client.integration_result, client.integration_message, client.integration_steps, client.client_state, onboarding.mode)
-        states = {"opencode": "check_failed", "t3code": "configured", "openai": "install_failed", "claudeCode": "restart_required", "antigravity": "desktop_missing"}
+        states = {"opencode": "check_failed", "t3code": "configured", "openai": "install_failed", "claudeCode": "restart_required", "antigravity": "desktop_missing", "strata": "desktop_missing", "orca": "agents_missing"}
         result = configparser.ConfigParser(interpolation=None)
         for identifier, state in states.items():
             result[identifier] = {"state": state, "detail": "Synthetic <detail> " + identifier, "desktopinstructions": ""}
@@ -387,7 +387,9 @@ def run():
         assert tint("Synthetic start") == "" and tint("Synthetic failure") == role("error")
         assert tint("<detail> opencode") == role("error") and tint("<detail> t3code") == role("success")
         assert tint("Get a local model") == "", 'The guide is not part of a group'
-        # Strata and Orca show their steps in the guide; the site opens only from the link there.
+        # Without Strata, or without an agent for Orca, the card shows its steps in the guide; the site opens only from the link there.
+        assert [label.text() for label in onboarding.local_statuses] == ["Check failed — refresh status", "MCP Ready", "Not installed", "No agents found"]
+        assert [button.toolTip() for button in onboarding.local_cards[2:]] == ["Show the steps for Strata below", "Show the steps for Orca below"]
         onboarding.apply_mode()
         for size in ((670, 570), (340, 420)):
             onboarding.resize(*size)
@@ -405,6 +407,15 @@ def run():
                 assert not opened.called, 'A guide card does not open the site'
         onboarding.guide_timer.timeout.emit()
         assert not onboarding.detail.extraSelections()
+        # Installed, both connect in one click like the other local clients.
+        for state in ("not_configured", "partly_connected", "configured", "restart_required", "install_failed"):
+            states.update(strata=state, orca=state)
+            onboarding.update_status()
+            for button, identifier, switch in zip(onboarding.local_cards[2:], ("strata", "orca"), ("-InstallStrata", "-InstallOrca")):
+                assert button.isEnabled(), (state, identifier)
+                with patch.object(client, "start_integration", create=True) as started:
+                    button.click()
+                started.assert_called_once_with("Install", identifier, [switch])
         onboarding.resize(670, 570)
         onboarding.mode = "cloud"
         onboarding.update_status()

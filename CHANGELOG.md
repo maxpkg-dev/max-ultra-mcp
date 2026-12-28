@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.9.4 - 2026-12-28
+
+- Added: The Strata card in Use Local Models connects Strata in one click. Strata has a chat with tools of its own, so it needs no other client. While Strata is open the server is added through its local interface; while it is closed its settings file is backed up and only the Max Ultra MCP entry is added. Uninstalling through MaxPkg removes the entry again.
+- Added: The Orca card connects Orca in one click. Orca takes its MCP servers from the agents it runs, so the card connects Codex, Claude Code and OpenCode where they are installed and not connected yet, and leaves connected ones as they are. It shows which agents are connected and which are left.
+- Changed: The Strata and Orca cards show their real state, such as MCP Ready, Not connected or Partly connected. They scroll to their steps in the guide only when Strata or Orca, or an agent for Orca, is not installed.
+- Fixed: The guide no longer says that Strata is only a model source and has to be used through another client.
+
 ## 1.9.3 - 2026-12-28
 
 - Added: Small previews of pictures in the chat. A viewport capture or render the agent makes with Max Ultra MCP shows under its step, and a picture you attach shows above the message box instead of its file name. Clicking a preview opens the picture in the viewer Windows uses. The agent's pictures are kept with the chat in History and deleted with it.

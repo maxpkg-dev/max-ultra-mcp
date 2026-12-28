@@ -14,11 +14,12 @@ from .qt import QtWidgets, QtCore, QtGui, Qt
 from .widgets import Window, JoinedTabBar, ActionButton, action, icon, copy_action, donate_action, COLORS, PillProgressBar, ThemedComboBox, RoundedTextEdit
 
 CLIENTS = [("openai", "Codex", "InstallOpenAI", "https://chatgpt.com/download/"), ("claudeCode", "Claude Code", "InstallClaudeCode", "https://claude.ai/download"), ("antigravity", "Antigravity", "InstallAntigravity", "https://antigravity.google/download")]
-LOCAL_CLIENTS = [("opencode", "OpenCode", "InstallOpenCode", "https://opencode.ai/download"), ("t3code", "T3 Code", "InstallT3Code", "https://t3.codes/download")]
-# Strata and Orca have no settings Max Ultra MCP can write; their cards scroll to the steps in the guide, which link the official page.
-LOCAL_GUIDES = [("strata", "Strata", "", "https://github.com/niko1221/strata"), ("orca", "Orca", "", "https://orca.dev")]
+LOCAL_CLIENTS = [("opencode", "OpenCode", "InstallOpenCode", "https://opencode.ai/download"), ("t3code", "T3 Code", "InstallT3Code", "https://t3.codes/download"),
+                 ("strata", "Strata", "InstallStrata", "https://github.com/niko1221/strata"), ("orca", "Orca", "InstallOrca", "https://orca.dev")]
+# When one of these is not installed, its card scrolls to its steps in the guide, which say what it needs and link the official page.
+GUIDED_CLIENTS = ("strata", "orca")
 LOCAL_GUIDE = (
-    '<p style="margin-top:0">Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. OpenCode and T3 Code connect in one click; Strata and Orca use the steps below. Local clients get the <b>core</b> tool profile: about 20 listed tools, about 3,500 tokens of tool descriptions; the rest are found on demand. '
+    '<p style="margin-top:0">Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. OpenCode, T3 Code, Strata and Orca connect in one click on the cards above. Local clients get the <b>core</b> tool profile: about 20 listed tools, about 3,500 tokens of tool descriptions; the rest are found on demand. '
     'Give the model a context window of at least 32K tokens, or it cannot see the tools. A graphics card matters: without one, a 4B model can take several minutes per answer.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">1. Get a local model</p>'
     '<p style="margin-top:0"><b>Ollama:</b> install it from <a href="https://ollama.com/download/windows" style="color:@support_link">ollama.com</a>, then run '
@@ -33,12 +34,13 @@ LOCAL_GUIDE = (
     'T3 Code has no built-in model of its own: for a local model, enable OpenCode in T3 Code Settings &gt; Providers and pick the Ollama or LM Studio model there. '
     'Start a new agent session after connecting.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">4. Strata</p>'
-    '<p style="margin-top:0"><a href="https://github.com/niko1221/strata" style="color:@support_link">Strata</a> runs models on this computer; it is a model source, not a client. '
-    'Run <code style="font-family:Consolas">strata connect</code> and point OpenCode or Claude Code at the Strata model, then connect that client in this mode or, for Claude Code, under Use Cloud Agents.</p>'
+    '<p style="margin-top:0"><a href="https://github.com/niko1221/strata" style="color:@support_link">Strata</a> runs the model and the chat on this computer, so it needs no Ollama or LM Studio. '
+    'Install it, open it once and download a model there, then click the <b>Strata</b> card above to connect it. Strata can stay open. '
+    'Start a new chat in Strata, paste the Test prompt and allow the Max Ultra MCP tools when Strata asks.</p>'
     '<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">5. Orca</p>'
-    '<p style="margin-top:0"><a href="https://orca.dev" style="color:@support_link">Orca</a> runs other agents side by side and reads their MCP servers. '
-    'Connect OpenCode here, or Claude Code or Codex under Use Cloud Agents. Orca then lists Max Ultra MCP under Settings &gt; MCP servers &gt; In your agents, '
-    'and its agents can use it with their local model.</p>'
+    '<p style="margin-top:0"><a href="https://orca.dev" style="color:@support_link">Orca</a> runs other agents side by side and uses their MCP servers. '
+    'Click the <b>Orca</b> card above: it connects every agent on this computer that Orca can run and that is not connected yet, namely Codex, Claude Code and OpenCode. '
+    'Orca then lists Max Ultra MCP under Settings &gt; MCP servers &gt; In your agents. For a local model, choose OpenCode in Orca. Start a new agent session after connecting.</p>'
 )
 TEST_PROMPT = (
     "Use Max Ultra MCP to list connected 3ds Max instances. If exactly one is connected, select it and report its version, "
@@ -60,7 +62,7 @@ TEST_PROMPT = (
 
 # How a client's state is colored in the setup messages; a client that is only not installed is no problem, so it stays neutral.
 STATE_KINDS = {"configured": "success", "check_failed": "error", "install_failed": "error", "runtime_check_failed": "error", "runtime_missing": "error",
-               "restart_required": "warning", "not_configured": "warning"}
+               "restart_required": "warning", "not_configured": "warning", "partly_connected": "warning", "agents_missing": "warning"}
 
 
 def message_card(kind, body):
@@ -526,8 +528,8 @@ class Onboarding(Window):
         self.local_panel = QtWidgets.QWidget()
         self.local_grid = QtWidgets.QGridLayout(self.local_panel)
         self.local_grid.setContentsMargins(0, 0, 0, 0)
-        for index, (identifier, label, switch, url) in enumerate(LOCAL_CLIENTS + LOCAL_GUIDES):
-            panel, button, status = self.make_card(label, icon(client.root, "plug-zap" if switch else "book-open"), 40, 96, lambda checked=False, client_id=identifier: self.activate_local(client_id))
+        for index, (identifier, label, switch, url) in enumerate(LOCAL_CLIENTS):
+            panel, button, status = self.make_card(label, icon(client.root, "plug-zap"), 40, 96, lambda checked=False, client_id=identifier: self.activate_local(client_id))
             self.local_grid.addWidget(panel, 0, index)
             self.local_cards.append(button)
             self.local_panels.append(panel)
@@ -721,17 +723,13 @@ class Onboarding(Window):
             button.setText(title)
             button.setToolTip(title)
             button.setEnabled(not busy and state in ("configured", "cli_missing", "desktop_missing", "not_configured", "restart_required"))
-        for button, status_label, (identifier, label, switch, url) in zip(self.local_cards, self.local_statuses, LOCAL_CLIENTS + LOCAL_GUIDES):
-            if not switch:
-                status_label.setText("Steps below")
-                themes.set_style(status_label, "color:@disabled_text")
-                button.setToolTip("Show the steps for {} below".format(label))
-                continue
+        for button, status_label, (identifier, label, switch, url) in zip(self.local_cards, self.local_statuses, LOCAL_CLIENTS):
             state = self.client.client_state(identifier)
-            title = {"desktop_missing": "Download " + label, "not_configured": "Connect to " + label, "restart_required": "Connect to " + label,
-                     "install_failed": "Connect to " + label}.get(state, label)
+            title = "Show the steps for {} below".format(label) if self.needs_guide(identifier, state) else {"desktop_missing": "Download " + label, "not_configured": "Connect to " + label, "restart_required": "Connect to " + label,
+                     "install_failed": "Connect to " + label, "partly_connected": "Connect the other agents for " + label}.get(state, label)
             status_text = {"configured": "MCP Ready", "not_configured": "Not connected", "restart_required": "Restart required",
                            "desktop_missing": "Not installed", "install_failed": "Setup failed", "check_failed": "Check failed — refresh status",
+                           "partly_connected": "Partly connected", "agents_missing": "No agents found",
                            "runtime_missing": "Runtime unavailable", "unknown": "Refresh Status", "checking": "Checking..."}.get(state, state.replace("_", " "))
             if busy:
                 title = label
@@ -742,7 +740,7 @@ class Onboarding(Window):
             # Four cards share the row, so a card names only its client; the action is in its tooltip and the state below it.
             button.setText(label)
             button.setToolTip(title if title != label else "Refresh status for " + label)
-            button.setEnabled(not busy and state in ("configured", "desktop_missing", "not_configured", "restart_required", "install_failed"))
+            button.setEnabled(not busy and state in ("configured", "desktop_missing", "not_configured", "restart_required", "install_failed", "partly_connected", "agents_missing"))
         self.mode_button.setEnabled(not busy)
         steps = self.client.integration_steps
         # The message is usually also the newest step; it is shown once.
@@ -801,17 +799,20 @@ class Onboarding(Window):
             self.client.refresh_agents()
 
 
+    @staticmethod
+    def needs_guide(identifier, state):
+        return state == "agents_missing" or (state == "desktop_missing" and identifier in GUIDED_CLIENTS)
+
     def activate_local(self, identifier):
-        _, label, switch, url = next(row for row in LOCAL_CLIENTS + LOCAL_GUIDES if row[0] == identifier)
-        if not switch:
-            self.show_guide(label)
-            return
+        _, label, switch, url = next(row for row in LOCAL_CLIENTS if row[0] == identifier)
         state = self.client.client_state(identifier)
-        if state == "desktop_missing":
+        if self.needs_guide(identifier, state):
+            self.show_guide(label)
+        elif state == "desktop_missing":
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
             self.client.integration_message = "Install {}, click Refresh Status, then Connect on the same card.".format(label)
             self.update_status()
-        elif state in ("not_configured", "restart_required", "configured", "install_failed"):
+        elif state in ("not_configured", "restart_required", "configured", "install_failed", "partly_connected"):
             self.client.start_integration("Install", identifier, ["-" + switch])
         else:
             self.client.refresh_agents()

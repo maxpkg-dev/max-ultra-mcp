@@ -1,4 +1,5 @@
-# Status and one-click setup for the clients on the Use Local Models page: OpenCode (through its CLI) and T3 Code (through its settings file).
+# Status and one-click setup for the clients on the Use Local Models page: OpenCode (through its CLI), T3 Code (through its settings file),
+# Strata (through its local API or its settings file) and Orca (through the agents it runs).
 # Copyright (c) 2026 Lukianenko Vasyl
 # Project website: https://3dground.net
 # Developed by Lukianenko Vasyl
@@ -183,4 +184,107 @@ function Install-T3CodeClient($Status, [string]$NodePath, [DateTime]$DeadlineUtc
     $refreshed.configured = 'false'
     $refreshed.detail = [string](Get-AntigravityProperty (Get-AntigravityProperty $outcome 'error') 'message' 'Could not save T3 Code settings. Refresh status and retry.')
     return $refreshed
+}
+
+function Find-RegisteredProgram([string]$DisplayNamePattern, [string]$ProgramPattern) {
+    # The program of an app installed for this user, also in a folder the user chose; its uninstall entry names it as the icon.
+    foreach ($entry in @(Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue)) {
+        if ([string](Get-AntigravityProperty $entry 'DisplayName' '') -notmatch $DisplayNamePattern) { continue }
+        $program = ([string](Get-AntigravityProperty $entry 'DisplayIcon' '') -replace ',-?\d+$', '').Trim('"')
+        if ($program -match $ProgramPattern -and (Test-Path -LiteralPath $program -PathType Leaf)) { return $program }
+    }
+    return $null
+}
+
+$strataInstallUrl = 'https://github.com/niko1221/strata'
+$strataInstructions = 'Strata runs the model and the chat on this computer. After connecting, start a new chat in Strata and allow the Max Ultra MCP tools when it asks.'
+
+function Get-StrataArguments([string]$StrataAction, [string]$NodePath) {
+    $arguments = @((Join-Path $projectRoot 'core\strata-config.js'), '--action', $StrataAction, '--user-profile', $env:USERPROFILE, '--node', $NodePath, '--server', $serverPath, '--profile', $localClientProfile, '--port', [string]$Port)
+    if ($env:LOCALAPPDATA) { $arguments += @('--local-app-data', $env:LOCALAPPDATA) }
+    if ($env:STRATA_HOME) { $arguments += @('--strata-home', $env:STRATA_HOME) }
+    if (@(Get-Process -Name 'strata-desktop' -ErrorAction SilentlyContinue).Count -gt 0) { $arguments += @('--process-running', 'true') }
+    return , $arguments
+}
+
+function Test-StrataInstalled([string]$UserProfilePath = $env:USERPROFILE, [string]$LocalAppDataPath = $env:LOCALAPPDATA) {
+    $strataHome = if ($env:STRATA_HOME) { $env:STRATA_HOME } elseif ($UserProfilePath) { Join-Path $UserProfilePath '.strata' } else { '' }
+    if ($strataHome -and (Test-Path -LiteralPath (Join-Path $strataHome 'data\state.json') -PathType Leaf)) { return $true }
+    if ($LocalAppDataPath -and (Test-Path -LiteralPath (Join-Path $LocalAppDataPath 'Programs\Strata\strata-desktop.exe') -PathType Leaf)) { return $true }
+    return [bool](Find-RegisteredProgram '^Strata$' '(?i)\\strata-desktop\.exe$')
+}
+
+function Get-StrataStatus([string]$NodePath, [DateTime]$DeadlineUtc) {
+    if (-not (Test-StrataInstalled)) {
+        return New-LocalClientStatus 'desktop_missing' 'Strata was not found. Install it and open it once, then refresh status.' $strataInstallUrl $strataInstructions
+    }
+    $status = New-LocalClientStatus 'not_configured' 'Installed. Click the Strata card to connect it.' $strataInstallUrl $strataInstructions
+    if ([string]::IsNullOrWhiteSpace($NodePath) -or -not (Test-Path -LiteralPath $serverPath -PathType Leaf)) { $status.state = 'runtime_missing'; $status.detail = 'The Max Ultra MCP runtime is unavailable. Refresh status.'; return $status }
+    $probe = Invoke-ExternalCommand $NodePath (Get-StrataArguments 'status' $NodePath) $DeadlineUtc 8000
+    $outcome = $null
+    try { $outcome = ([string]$probe.Output).Trim() | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $outcome -or (Get-AntigravityProperty $outcome 'ok' $false) -ne $true) {
+        $status.state = 'check_failed'; $status.detail = 'Could not read the Strata settings. Open Strata once, then refresh status.'
+        return $status
+    }
+    switch ([string](Get-AntigravityProperty $outcome 'entry' '')) {
+        'configured' {
+            $status.configured = 'true'
+            if (Test-StdioHostRestartRequired 'strata') { $status.state = 'restart_required'; $status.detail = 'Connected, but Strata still runs the previous Max Ultra MCP server. Quit Strata completely and open it again.' }
+            else { $status.state = 'configured'; $status.detail = 'Saved in Strata. Start a new chat in Strata and run the Test prompt. Connection not verified.' }
+        }
+        'disabled' { $status.detail = 'The server is turned off in Strata. Click the Strata card to turn it on.' }
+        'outdated' { $status.detail = 'Saved settings need updating. Click the Strata card to connect it again.' }
+        'foreign' { $status.detail = 'Strata has another tool named max-ultra-mcp. Rename or remove it in Strata under Settings > Tools, then connect.' }
+        'no_state' { $status.detail = 'Installed, but not opened yet. Open Strata once, then click the Strata card.' }
+    }
+    return $status
+}
+
+function Install-StrataClient($Status, [string]$NodePath, [DateTime]$DeadlineUtc) {
+    if ($Status.state -eq 'runtime_missing') { return $Status }
+    $install = Invoke-ExternalCommand $NodePath (Get-StrataArguments 'connect' $NodePath) $DeadlineUtc 45000
+    $outcome = $null
+    try { $outcome = ([string]$install.Output).Trim() | ConvertFrom-Json -ErrorAction Stop } catch { }
+    $refreshed = Get-StrataStatus $NodePath $DeadlineUtc
+    if ($null -ne $outcome -and (Get-AntigravityProperty $outcome 'ok' $false) -eq $true -and $refreshed.state -in @('configured', 'restart_required')) {
+        $backup = [string](Get-AntigravityProperty $outcome 'backupPath' '')
+        if ($backup) { $refreshed.detail += ' Previous settings were backed up to ' + $backup + '.' }
+        return $refreshed
+    }
+    $refreshed.state = 'install_failed'
+    $refreshed.configured = 'false'
+    $refreshed.detail = [string](Get-AntigravityProperty (Get-AntigravityProperty $outcome 'error') 'message' 'Could not save the Strata settings. Refresh status and retry.')
+    return $refreshed
+}
+
+$orcaInstallUrl = 'https://orca.dev'
+$orcaInstructions = 'Orca runs Codex, Claude Code and OpenCode with their own MCP servers. It lists Max Ultra MCP under Settings > MCP servers > In your agents.'
+
+function Test-OrcaInstalled([string]$LocalAppDataPath = $env:LOCALAPPDATA) {
+    # Another Orca exists, Microsoft's MSI editor; the agent app is an Electron one and has app.asar beside its program.
+    $candidates = @($(if ($LocalAppDataPath) { Join-Path $LocalAppDataPath 'Programs\Orca\Orca.exe' }), (Find-RegisteredProgram '^Orca(\s+\d.*)?$' '(?i)\\Orca\.exe$'))
+    foreach ($program in $candidates) {
+        if ($program -and (Test-Path -LiteralPath $program -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $program) 'resources\app.asar') -PathType Leaf)) { return $true }
+    }
+    return $false
+}
+
+function Test-AgentNeedsConnection([string]$State) { return $State -in @('not_configured', 'install_failed') }
+
+function Get-OrcaStatus([bool]$Installed, $AgentStates, [bool]$AfterConnect = $false) {
+    if (-not $Installed) { return New-LocalClientStatus 'desktop_missing' 'Orca was not found. Install it, then refresh status.' $orcaInstallUrl $orcaInstructions }
+    $connected = @($AgentStates.Keys | Where-Object { $AgentStates[$_] -in @('configured', 'restart_required') })
+    $waiting = @($AgentStates.Keys | Where-Object { Test-AgentNeedsConnection $AgentStates[$_] })
+    $unchecked = @($AgentStates.Keys | Where-Object { $AgentStates[$_] -in @('check_failed', 'runtime_missing', 'runtime_check_failed') })
+    $note = if ($unchecked.Count) { ' Could not check: ' + ($unchecked -join ', ') + '. Refresh status.' } else { '' }
+    if ($waiting.Count) {
+        $lead = if ($connected.Count) { 'Connected: ' + ($connected -join ', ') + '. ' } else { '' }
+        if ($AfterConnect) { return New-LocalClientStatus 'install_failed' ($lead + 'Could not connect: ' + ($waiting -join ', ') + '. Open the card of that agent for details.' + $note) $orcaInstallUrl $orcaInstructions }
+        $state = if ($connected.Count) { 'partly_connected' } else { 'not_configured' }
+        return New-LocalClientStatus $state ($lead + 'Click the Orca card to connect ' + ($waiting -join ', ') + ' for it.' + $note) $orcaInstallUrl $orcaInstructions
+    }
+    if ($connected.Count) { return New-LocalClientStatus 'configured' ('Orca can use Max Ultra MCP through ' + ($connected -join ', ') + '. Start a new agent session in Orca and run the Test prompt.' + $note) $orcaInstallUrl $orcaInstructions }
+    if ($unchecked.Count) { return New-LocalClientStatus 'check_failed' $note.Trim() $orcaInstallUrl $orcaInstructions }
+    return New-LocalClientStatus 'agents_missing' 'Orca needs an agent to run. Connect Codex or Claude Code under Use Cloud Agents, or install OpenCode, then refresh status.' $orcaInstallUrl $orcaInstructions
 }

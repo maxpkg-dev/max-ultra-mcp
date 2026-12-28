@@ -13,6 +13,8 @@ param(
     [switch]$InstallAntigravity,
     [switch]$InstallOpenCode,
     [switch]$InstallT3Code,
+    [switch]$InstallStrata,
+    [switch]$InstallOrca,
     [switch]$ConfirmCliInstall
 )
 
@@ -370,6 +372,7 @@ function Get-StdioHostOwner($Process, [hashtable]$ProcessesById) {
         if ($name -match '^(?i)(codex|chatgpt)') { $owner = 'openai' }
         elseif ($name -match '^(?i)claude') { $owner = 'claudeCode' }
         elseif ($name -match '^(?i)opencode') { $owner = 'opencode' }
+        elseif ($name -match '^(?i)strata') { $owner = 'strata' }
         $current = $parent
     }
     return $owner
@@ -627,6 +630,8 @@ try {
     $claudeDesktop = Get-DesktopClientStatus 'claudeCode'
     $openCode = Get-OpenCodeStatus ([DateTime]::UtcNow.AddSeconds(22))
     $t3Code = Get-T3CodeStatus $nodePath
+    $strata = Get-StrataStatus $nodePath ([DateTime]::UtcNow.AddSeconds(10))
+    $orcaInstalled = Test-OrcaInstalled
 
     if ($Action -eq 'InstallCli') {
         if (-not $ConfirmCliInstall -or $InstallAntigravity -or ($InstallOpenAI -eq $InstallClaudeCode)) { throw 'Confirm installation of exactly one supported CLI.' }
@@ -643,8 +648,16 @@ try {
         if ($InstallAntigravity -and $antigravity.installed -eq 'true') { $antigravity = Install-AntigravityClient $antigravity $nodePath $installDeadlineUtc }
         if ($InstallOpenCode -and $openCode.state -ne 'desktop_missing') { $openCode = Install-OpenCodeClient $openCode $nodePath $installDeadlineUtc }
         if ($InstallT3Code -and $t3Code.state -ne 'desktop_missing') { $t3Code = Install-T3CodeClient $t3Code $nodePath $installDeadlineUtc }
+        if ($InstallStrata -and $strata.state -ne 'desktop_missing') { $strata = Install-StrataClient $strata $nodePath $installDeadlineUtc }
+        if ($InstallOrca -and $orcaInstalled) {
+            # Orca takes its servers from the agents it runs, so its card connects each installed agent that is not connected yet.
+            if (Test-AgentNeedsConnection $openAI.State) { $openAI = Install-OpenAIClient $openAI $nodePath $installDeadlineUtc }
+            if (Test-AgentNeedsConnection $claudeCode.State) { $claudeCode = Install-ClaudeCodeClient $claudeCode $nodePath $installDeadlineUtc }
+            if (Test-AgentNeedsConnection $openCode.state) { $openCode = Install-OpenCodeClient $openCode $nodePath $installDeadlineUtc }
+        }
     }
 
+    $orca = Get-OrcaStatus $orcaInstalled ([ordered]@{ 'Codex' = $openAI.State; 'Claude Code' = $claudeCode.State; 'OpenCode' = $openCode.state }) ($Action -eq 'Install' -and $InstallOrca)
     $openAI = Add-DesktopClientStatus $openAI $openAIDesktop
     $claudeCode = Add-DesktopClientStatus $claudeCode $claudeDesktop
     $antigravity['desktopAvailable'] = $antigravity.installed
@@ -659,6 +672,8 @@ try {
     }
     if ($Action -eq 'Install' -and $InstallOpenCode) { $message = if ($openCode.state -eq 'configured') { 'OpenCode is connected. Run the Test prompt in OpenCode.' } else { 'OpenCode setup needs attention.' } }
     if ($Action -eq 'Install' -and $InstallT3Code) { $message = if ($t3Code.state -eq 'configured') { 'T3 Code settings saved. Start a new agent session and run the Test prompt.' } else { 'T3 Code setup needs attention.' } }
+    if ($Action -eq 'Install' -and $InstallStrata) { $message = if ($strata.state -eq 'configured') { 'Strata is connected. Start a new chat in Strata and run the Test prompt.' } else { 'Strata setup needs attention.' } }
+    if ($Action -eq 'Install' -and $InstallOrca) { $message = if ($orca.state -eq 'configured') { 'Orca agents are connected. Start a new agent session in Orca and run the Test prompt.' } else { 'Orca setup needs attention.' } }
     Write-IntegrationResult ([ordered]@{
         operation = [ordered]@{ state = 'complete'; action = $Action.ToLowerInvariant(); message = $message; stages = ($script:cliInstallStages -join '|'); stageKinds = ($script:cliInstallStageKinds -join '|') }
         openai = ConvertTo-ClientResult $openAI
@@ -666,6 +681,8 @@ try {
         antigravity = $antigravity
         opencode = $openCode
         t3code = $t3Code
+        strata = $strata
+        orca = $orca
         runtime = [ordered]@{ ready = $runtimeReady.ToString().ToLowerInvariant(); state = $runtimeResult.State; detail = $runtimeResult.Detail; candidate = $runtimeResult.Candidate; command = $nodePath; server = $serverPath; arguments = '"' + $serverPath + '" --stdio'; environment = "MAX_ULTRA_MCP_TOOL_PROFILE=$Profile" }
     })
     exit 0

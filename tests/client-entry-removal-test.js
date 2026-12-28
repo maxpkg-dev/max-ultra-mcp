@@ -107,16 +107,20 @@ try {
   assert.deepEqual(removeOwnedEntry({ configPath: single, serverPath, keyPaths: standard }), { status: "failed", code: "INVALID_CONFIG" });
   assert.deepEqual(listFiles(path.dirname(single)), ["settings.json"]);
 
-  // The three clients in a stand-in user profile, through the command the uninstall script runs.
+  // The clients in a stand-in user profile, through the command the uninstall script runs.
   const antigravity = write(path.join(profile, ".gemini", "config", "mcp_config.json"), cases[2][1]);
   const t3Code = write(path.join(profile, ".t3", "userdata", "settings.json"), cases[0][1]);
   const openCodeHome = write(path.join(configHome, "opencode", "opencode.jsonc"), openCodeCases[0][1]);
   const openCodeProfile = write(path.join(profile, ".config", "opencode", "opencode.json"), openCodeCases[1][1]);
   const unrelated = write(path.join(profile, ".config", "opencode", "notes.json"), cases[0][1]);
+  const strata = write(path.join(profile, ".strata", "data", "state.json"), JSON.stringify({ version: 1, agentTools: { custom: [{ id: "max_ultra_mcp", name: "max-ultra-mcp", kind: "server", address: "C:\\node.exe", args: [serverPath, "--stdio"] }] } }));
+  // A free port, so a Strata that really runs on this computer is not asked.
+  write(path.join(profile, "Local", "Strata", "shell-prefs.json"), JSON.stringify({ port: 1029 }));
   const reported = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, "..", "core", "client-entry-removal.js"),
-    "--package-root", packageRoot, "--user-profile", profile, "--config-home", configHome], { encoding: "utf8" }));
+    "--package-root", packageRoot, "--user-profile", profile, "--config-home", configHome, "--local-app-data", path.join(profile, "Local")], { encoding: "utf8" }));
   assert.deepEqual(reported.map(outcome => outcome.client + ":" + outcome.status), ["antigravity:removed", "t3code:removed",
-    "opencode:missing", "opencode:removed", "opencode:missing", "opencode:removed", "opencode:missing", "opencode:missing"]);
+    "opencode:missing", "opencode:removed", "opencode:missing", "opencode:removed", "opencode:missing", "opencode:missing", "strata:removed"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(strata, "utf8")), { version: 1, agentTools: { custom: [] } });
   assert.equal(fs.readFileSync(antigravity, "utf8"), cases[2][2]);
   assert.equal(fs.readFileSync(t3Code, "utf8"), cases[0][2]);
   assert.equal(fs.readFileSync(openCodeHome, "utf8"), openCodeCases[0][2]);
@@ -128,7 +132,7 @@ try {
   assert.equal(before.some(name => name.endsWith(".tmp") || name.endsWith(".bak") || name.endsWith(".lock")), false);
   assert.throws(() => cleanClientSettings({ packageRoot: "relative", userProfile: profile }), { code: "INVALID_OPTIONS" });
   assert.throws(() => execFileSync(process.execPath, [path.join(__dirname, "..", "core", "client-entry-removal.js")], { stdio: "pipe" }));
-  console.log("Client entry removal passed: exact text after removal, JSONC, foreign and broken settings, missing files, and the three clients in an isolated profile.");
+  console.log("Client entry removal passed: exact text after removal, JSONC, foreign and broken settings, missing files, and the clients in an isolated profile.");
 } finally {
   assert(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep));
   fs.rmSync(root, { recursive: true, force: true });

@@ -60,6 +60,12 @@ try {
     $result = "openai=$(Test-StdioHostRestartRequired 'openai') opencode=$(Test-StdioHostRestartRequired 'opencode') t3code=$(Test-StdioHostRestartRequired 't3code')"
     Assert-Restart ($result -eq 'openai=False opencode=True t3code=False') "Outdated OpenCode server marked the wrong clients: $result"
 
+    $strataApp = New-Process 800 4 'strata-desktop.exe' $old.AddMinutes(-5)
+    $script:syntheticProcesses = @($strataApp, (New-Process 801 800 'node.exe' $old.AddMinutes(-4)), (New-Process 802 801 'node.exe' $old $stdio))
+    $script:outdatedStdioHostOwners = $null
+    $result = "opencode=$(Test-StdioHostRestartRequired 'opencode') strata=$(Test-StdioHostRestartRequired 'strata')"
+    Assert-Restart ($result -eq 'opencode=False strata=True') "Outdated Strata server marked the wrong clients: $result"
+
     # T3 Code runs Claude Code or Codex as agents, and they start the server: only a T3 Code restart replaces it, so T3 Code is the owner.
     $t3Claude = New-Process 710 700 'claude.exe' $old.AddMinutes(-4)
     $script:syntheticProcesses = @($t3App, $t3Claude, (New-Process 711 710 'node.exe' $old $stdio), $claudeApp, $shell, (New-Process 202 201 'node.exe' $new $stdio))

@@ -236,15 +236,26 @@ function cleanClientSettings({ packageRoot, userProfile, configHome }) {
   }));
 }
 
+// Strata keeps its servers in a list and rewrites the whole file while it runs, so its own helper asks a running Strata first.
+async function cleanStrata({ packageRoot, userProfile, localAppData, strataHome }) {
+  const { remove, strataPaths } = require("./strata-config");
+  const options = { userProfile, localAppData, strataHome, serverPath: path.join(packageRoot, "core", "server.js") };
+  return { client: "strata", configPath: strataPaths(options).statePath, ...await remove(options) };
+}
+
+async function main(flags) {
+  const options = { packageRoot: flags["--package-root"], userProfile: flags["--user-profile"], configHome: flags["--config-home"], localAppData: flags["--local-app-data"], strataHome: flags["--strata-home"] };
+  const outcomes = cleanClientSettings(options);
+  try { outcomes.push(await cleanStrata(options)); } catch { /* The other clients are already cleaned. */ }
+  process.stdout.write(JSON.stringify(outcomes) + "\n");
+}
+
 module.exports = { cleanClientSettings, removeOwnedEntry, removeFromText };
 if (require.main === module) {
   const flags = {};
   for (let index = 2; index < process.argv.length; index += 2) flags[process.argv[index]] = process.argv[index + 1];
-  try {
-    const outcomes = cleanClientSettings({ packageRoot: flags["--package-root"], userProfile: flags["--user-profile"], configHome: flags["--config-home"] });
-    process.stdout.write(JSON.stringify(outcomes) + "\n");
-  } catch (error) {
+  main(flags).catch(error => {
     process.stderr.write(String(error.message) + "\n");
     process.exitCode = 1;
-  }
+  });
 }

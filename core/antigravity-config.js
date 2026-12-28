@@ -1,4 +1,4 @@
-/* Updates only Max Ultra MCP's Antigravity entry with backup and verified atomic replacement.
+/* Updates only Max Ultra MCP's entry in a client settings file with backup and verified atomic replacement.
  * Copyright (c) 2026 Lukianenko Vasyl
  * Project website: https://3dground.net
  * Developed by Lukianenko Vasyl
@@ -130,11 +130,11 @@ function updateText(source, expected) {
   return serialized;
 }
 
-function readSnapshot(configPath) {
+function readSnapshot(configPath, maximumBytes = 1048576) {
   try {
     const stat = fs.lstatSync(configPath);
     if (!stat.isFile() || stat.isSymbolicLink()) throw failure("UNSAFE_CONFIG", "Settings must be a regular file.");
-    if (stat.size > 1048576) throw failure("INVALID_CONFIG", "Settings exceed the supported size. Nothing was changed.");
+    if (stat.size > maximumBytes) throw failure("INVALID_CONFIG", "Settings exceed the supported size. Nothing was changed.");
     return fs.readFileSync(configPath);
   } catch (error) { if (error.code === "ENOENT") return null; throw error; }
 }
@@ -146,7 +146,9 @@ function writeNew(filePath, contents) {
   try { fs.writeFileSync(descriptor, contents); fs.fsyncSync(descriptor); } finally { fs.closeSync(descriptor); }
 }
 
+// options.update replaces the default edit of "mcpServers" for a client with another format; options.backup false leaves no copy behind.
 function installConfiguration(options, hooks = {}) {
+  const readCurrent = target => readSnapshot(target, options.maximumBytes);
   let backupPath = "";
   let temporaryPath = "";
   let lockPath = "";
@@ -158,20 +160,21 @@ function installConfiguration(options, hooks = {}) {
   try {
     if (!path.isAbsolute(options.configPath || "")) throw failure("INVALID_OPTIONS", "An absolute settings path is required.");
     configPath = path.resolve(options.configPath);
-    const expected = intendedEntry(options);
-    original = readSnapshot(configPath);
+    const update = options.update || (current => updateText(current, expected));
+    const expected = options.update ? null : intendedEntry(options);
+    original = readCurrent(configPath);
     // UTF-8 (optionally BOM) is the supported client format. Never transcode unknown encodings.
     const bom = original?.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
     const content = original ? new TextDecoder("utf-8", { fatal: true }).decode(original) : "";
     const source = content.trim() ? content : "{}";
-    const updated = updateText(source, expected);
+    const updated = update(source);
     if (content.trim() && updated === source) return { ok: true, changed: false, backupPath: "", connection: "unverified" };
     intended = Buffer.from((bom ? "\uFEFF" : "") + updated, "utf8");
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     lockPath = configPath + ".max-ultra.lock";
     lockDescriptor = fs.openSync(lockPath, "wx", 0o600);
-    if (!sameBytes(original, readSnapshot(configPath))) throw failure("CONFIG_CHANGED", "Settings changed during setup. Refresh status and retry.");
-    if (original !== null) {
+    if (!sameBytes(original, readCurrent(configPath))) throw failure("CONFIG_CHANGED", "Settings changed during setup. Refresh status and retry.");
+    if (original !== null && options.backup !== false) {
       backupPath = configPath + ".max-ultra-" + new Date().toISOString().replace(/[:.]/g, "-") + "-" + randomUUID() + ".bak";
       writeNew(backupPath, original);
       if (!fs.readFileSync(backupPath).equals(original)) throw failure("BACKUP_FAILED", "Could not verify the settings backup.");
@@ -179,13 +182,13 @@ function installConfiguration(options, hooks = {}) {
     temporaryPath = configPath + ".max-ultra-" + randomUUID() + ".tmp";
     writeNew(temporaryPath, intended);
     hooks.beforeCommit?.();
-    if (!sameBytes(original, readSnapshot(configPath))) throw failure("CONFIG_CHANGED", "Settings changed during setup. Your latest file was preserved; refresh and retry.");
+    if (!sameBytes(original, readCurrent(configPath))) throw failure("CONFIG_CHANGED", "Settings changed during setup. Your latest file was preserved; refresh and retry.");
     // Same-directory rename atomically replaces the file on Windows; readers never see partial JSON.
     fs.renameSync(temporaryPath, configPath);
     temporaryPath = "";
     committed = true;
     hooks.afterCommit?.();
-    const written = readSnapshot(configPath);
+    const written = readCurrent(configPath);
     // updateText verified the entry in these exact bytes, so equal bytes are enough here.
     if (!sameBytes(intended, written)) {
       throw failure("VERIFY_FAILED", "Settings changed before verification. The backup remains available.");
@@ -194,22 +197,22 @@ function installConfiguration(options, hooks = {}) {
   } catch (error) {
     let restored = false;
     let current = null;
-    try { if (committed) current = readSnapshot(configPath); } catch { /* Keep the backup when the file cannot be reread. */ }
+    try { if (committed) current = readCurrent(configPath); } catch { /* Keep the backup when the file cannot be reread. */ }
     if (committed && sameBytes(intended, current)) {
       try {
         if (original === null) fs.unlinkSync(configPath);
         else {
           temporaryPath = configPath + ".max-ultra-restore-" + randomUUID() + ".tmp";
           writeNew(temporaryPath, original);
-          if (!sameBytes(intended, readSnapshot(configPath))) throw failure("CONFIG_CHANGED", "Settings changed during recovery.");
+          if (!sameBytes(intended, readCurrent(configPath))) throw failure("CONFIG_CHANGED", "Settings changed during recovery.");
           fs.renameSync(temporaryPath, configPath);
           temporaryPath = "";
         }
-        restored = sameBytes(original, readSnapshot(configPath));
+        restored = sameBytes(original, readCurrent(configPath));
       } catch { /* Preserve newer edits and the original backup if recovery cannot safely finish. */ }
     }
     return { ok: false, changed: committed && !restored, restored, backupPath,
-      error: { code: error.code || "INSTALL_FAILED", message: ["INVALID_CONFIG", "AMBIGUOUS_CONFIG", "INVALID_OPTIONS", "RUNTIME_MISSING", "ENTRY_CONFLICT", "UNSAFE_CONFIG", "VERIFY_FAILED", "BACKUP_FAILED", "CONFIG_CHANGED"].includes(error.code)
+      error: { code: error.code || "INSTALL_FAILED", message: ["INVALID_CONFIG", "AMBIGUOUS_CONFIG", "INVALID_OPTIONS", "RUNTIME_MISSING", "ENTRY_CONFLICT", "UNSAFE_CONFIG", "VERIFY_FAILED", "BACKUP_FAILED", "CONFIG_CHANGED", "LIST_FULL"].includes(error.code)
         ? error.message : "Could not update the client settings. Check file access, close other setup operations, and retry." } };
   } finally {
     if (temporaryPath) { try { fs.unlinkSync(temporaryPath); } catch { } }
@@ -217,7 +220,7 @@ function installConfiguration(options, hooks = {}) {
   }
 }
 
-module.exports = { installConfiguration, updateText, intendedEntry };
+module.exports = { installConfiguration, updateText, intendedEntry, parseDocument };
 if (require.main === module) {
   const flags = {};
   for (let index = 2; index < process.argv.length; index += 2) flags[process.argv[index]] = process.argv[index + 1];

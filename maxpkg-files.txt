@@ -140,6 +140,7 @@ scripts/local-clients-integration.ps1
 scripts/antigravity-integration.ps1
 core/antigravity-config.js
 core/client-entry-removal.js
+core/strata-config.js
 docs/ANTIGRAVITY.md
 scripts/update-manager.ps1
 scripts/project-version.ps1

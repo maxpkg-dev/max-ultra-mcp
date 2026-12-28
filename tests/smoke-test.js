@@ -932,7 +932,7 @@ async function runSmokeTest() {
     assert.match(maxPkgUninstallSource, /try \{ Remove-OwnedSettingsEntries \$UserProfilePath \$ConfigHomePath \} catch \{\}/);
     assert.match(fs.readFileSync(path.join(PROJECT_ROOT, "scripts", "maxpkg-uninstall.py"), "utf8"), /getDir\(pymxs\.runtime\.Name\("userStartupScripts"\)\)[\s\S]*"-StartupScriptsPath", startup/);
     assert.match(fs.readFileSync(path.join(PROJECT_ROOT, "python", "max_ultra", "client.py"), "utf8"), /'-- Max Ultra MCP owned startup entry\.\\nfileIn @"' \+ script \+ '" quiet: true\\n'/);
-    for (const cleanupFile of ["core/client-entry-removal.js", "scripts/maxpkg-uninstall.ps1", "scripts/maxpkg-uninstall.py"]) {
+    for (const cleanupFile of ["core/client-entry-removal.js", "core/strata-config.js", "scripts/maxpkg-uninstall.ps1", "scripts/maxpkg-uninstall.py"]) {
       assert.ok(maxPkgFilesSource.split(/\r?\n/).includes(cleanupFile), `Uninstall cleanup file is missing from the package: ${cleanupFile}`);
     }
     assert.match(maxPkgIconSource, /<svg\b/i);

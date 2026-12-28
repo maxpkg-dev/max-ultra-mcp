@@ -48,7 +48,7 @@ function Write-Autostart([string]$Folder, [string]$StartedScript) {
 # Runs the installed copy of the script as the uninstall hook does. The environment points at the stand-in profile, and
 # PATH holds only the stand-in CLIs and Windows itself, so a real Codex or Claude Code can never be reached.
 function Invoke-Uninstall([string[]]$Arguments, [string]$ProfileFolder) {
-    $names = @('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATH', 'XDG_CONFIG_HOME')
+    $names = @('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATH', 'XDG_CONFIG_HOME', 'STRATA_HOME')
     $saved = @{}
     foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
     try {
@@ -71,7 +71,7 @@ function Get-FixtureFiles([string]$Folder) {
 try {
     foreach ($folder in @($binRoot, $emptyProfileRoot, (Join-Path $packageRoot 'scripts'), (Join-Path $packageRoot 'core'), (Split-Path -Parent $nodePath))) { [void][IO.Directory]::CreateDirectory($folder) }
     Copy-Item -LiteralPath (Join-Path $repositoryRoot 'scripts\maxpkg-uninstall.ps1') -Destination (Join-Path $packageRoot 'scripts')
-    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'core\client-entry-removal.js') -Destination (Join-Path $packageRoot 'core')
+    foreach ($name in @('client-entry-removal.js', 'strata-config.js', 'antigravity-config.js')) { Copy-Item -LiteralPath (Join-Path $repositoryRoot ('core\' + $name)) -Destination (Join-Path $packageRoot 'core') }
     Copy-Item -LiteralPath $nodeSource[0] -Destination $nodePath
     Write-Fixture $serverPath '// stand-in server'
     Write-Fixture (Join-Path $packageRoot 'manifest.ini') "[package]`nname=Max Ultra MCP`n"
@@ -102,6 +102,10 @@ try {
     $openCodeHomeOwned = "{`n  // OpenCode settings`n  `"mcp`": {`n    `"context7`": { `"type`": `"remote`", `"url`": `"https://example.invalid/mcp`" }, // keep`n    `"max-ultra-mcp`": {`n      `"type`": `"local`",`n      `"command`": [$node, $server, `"--stdio`", `"--profile`", `"core`"],`n      `"enabled`": true,`n    },`n  },`n}`n"
     $openCodeHomeExpected = "{`n  // OpenCode settings`n  `"mcp`": {`n    `"context7`": { `"type`": `"remote`", `"url`": `"https://example.invalid/mcp`" }, // keep`n  },`n}`n"
     Write-Fixture $openCodeHomePath $openCodeHomeOwned
+    $strataPath = Join-Path $profileRoot '.strata\data\state.json'
+    Write-Fixture $strataPath ('{"version":1,"agentTools":{"custom":[{"id":"notes","name":"Notes","kind":"command","command":"notes.exe"},{"id":"max_ultra_mcp","name":"max-ultra-mcp","kind":"server","address":' + $node + ',"args":[' + $server + ',"--stdio","--profile","core"]}]}}')
+    # A free port, so a Strata that really runs on this computer is not asked.
+    Write-Fixture (Join-Path $profileRoot 'AppData\Local\Strata\shell-prefs.json') '{"port":1031}'
 
     $exitCode = Invoke-Uninstall @('-StartupScriptsPath', $startupRoot, '-UserProfilePath', $profileRoot, '-ConfigHomePath', $configHome) $profileRoot
     Assert-Uninstall ($exitCode -eq 0) "Uninstall cleanup failed with exit code $exitCode."
@@ -111,6 +115,8 @@ try {
     Assert-Uninstall ([IO.File]::ReadAllText($t3CodePath) -ceq $t3CodeExpected) 'T3 Code settings differ from the expected text.'
     Assert-Uninstall ([IO.File]::ReadAllText($openCodePath) -ceq $openCodeExpected) 'OpenCode settings differ from the expected text.'
     Assert-Uninstall ([IO.File]::ReadAllText($openCodeHomePath) -ceq $openCodeHomeExpected) 'OpenCode settings in the configuration home differ from the expected text.'
+    $strataSaved = [IO.File]::ReadAllText($strataPath) | ConvertFrom-Json
+    Assert-Uninstall ($strataSaved.version -eq 1 -and @($strataSaved.agentTools.custom).Count -eq 1 -and $strataSaved.agentTools.custom[0].name -eq 'Notes') 'The Strata entry was left behind, or another Strata tool was removed.'
     Assert-Uninstall (([IO.File]::ReadAllText($t3CodePath) | ConvertFrom-Json).mcpServers.playwright.command -eq 'npx') 'T3 Code settings are no longer valid.'
     Assert-Uninstall (([IO.File]::ReadAllText($antigravityPath) | ConvertFrom-Json).mcpServers.first.command -eq 'other') 'Antigravity settings are no longer valid.'
     Assert-Uninstall (([IO.File]::ReadAllText((Join-Path $binRoot 'codex-calls.txt'))).Trim() -eq 'mcp remove max-ultra-mcp') 'The Codex registration was not removed through its CLI.'

@@ -49,7 +49,7 @@ function Remove-OwnedAutostartEntry([string]$StartupFolder) {
     Remove-Item -LiteralPath $entryPath -Force
 }
 
-# Antigravity, T3 Code and OpenCode keep their servers in settings files and offer no command that removes one.
+# Antigravity, T3 Code, OpenCode and Strata keep their servers in settings files and offer no command that removes one.
 # The bundled helper cuts out only the entry that starts this installation and leaves the rest of each file as it was.
 function Remove-OwnedSettingsEntries([string]$ProfileFolder, [string]$ConfigHome) {
     if ([string]::IsNullOrWhiteSpace($ProfileFolder) -or -not [IO.Path]::IsPathRooted($ProfileFolder)) { return }
@@ -63,6 +63,9 @@ function Remove-OwnedSettingsEntries([string]$ProfileFolder, [string]$ConfigHome
     $helperArguments = @($helperPath, '--package-root', $resolvedPackageRoot, '--user-profile', [IO.Path]::GetFullPath($ProfileFolder))
     if (-not [string]::IsNullOrWhiteSpace($ConfigHome) -and [IO.Path]::IsPathRooted($ConfigHome)) {
         $helperArguments += @('--config-home', [IO.Path]::GetFullPath($ConfigHome))
+    }
+    foreach ($folder in @(@('--local-app-data', $env:LOCALAPPDATA), @('--strata-home', $env:STRATA_HOME))) {
+        if (-not [string]::IsNullOrWhiteSpace($folder[1]) -and [IO.Path]::IsPathRooted($folder[1])) { $helperArguments += @($folder[0], [IO.Path]::GetFullPath($folder[1])) }
     }
     $startInfo = New-Object Diagnostics.ProcessStartInfo
     $startInfo.FileName = $nodePath
