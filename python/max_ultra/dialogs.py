@@ -15,7 +15,7 @@ from .widgets import Window, JoinedTabBar, ActionButton, action, icon, copy_acti
 
 CLIENTS = [("openai", "Codex", "InstallOpenAI", "https://chatgpt.com/download/"), ("claudeCode", "Claude Code", "InstallClaudeCode", "https://claude.ai/download"), ("antigravity", "Antigravity", "InstallAntigravity", "https://antigravity.google/download")]
 LOCAL_CLIENTS = [("opencode", "OpenCode", "InstallOpenCode", "https://opencode.ai/download"), ("t3code", "T3 Code", "InstallT3Code", "https://t3.codes/download")]
-# Strata and Orca have no settings Max Ultra MCP can write; their cards open the official page and the steps below.
+# Strata and Orca have no settings Max Ultra MCP can write; their cards scroll to the steps in the guide, which link the official page.
 LOCAL_GUIDES = [("strata", "Strata", "", "https://github.com/niko1221/strata"), ("orca", "Orca", "", "https://orca.dev")]
 LOCAL_GUIDE = (
     '<p style="margin-top:0">Work with Max Ultra MCP through a model that runs on this computer, such as Qwen. OpenCode and T3 Code connect in one click; Strata and Orca use the steps below. Local clients get the <b>core</b> tool profile: about 20 listed tools, about 3,500 tokens of tool descriptions; the rest are found on demand. '
@@ -546,6 +546,9 @@ class Onboarding(Window):
         self.detail.setReadOnly(True)
         self.detail.setOpenLinks(False)
         self.detail.anchorClicked.connect(self.open_link)
+        self.guide_timer = QtCore.QTimer(self)
+        self.guide_timer.setSingleShot(True)
+        self.guide_timer.timeout.connect(lambda: self.detail.setExtraSelections([]))
         themes.set_style(self.detail, "QTextBrowser { font-family:Consolas; font-size:11pt; }")
         self.detail.setMinimumHeight(90)
         self.detail.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
@@ -722,7 +725,7 @@ class Onboarding(Window):
             if not switch:
                 status_label.setText("Steps below")
                 themes.set_style(status_label, "color:@disabled_text")
-                button.setToolTip("Open the official {} page".format(label))
+                button.setToolTip("Show the steps for {} below".format(label))
                 continue
             state = self.client.client_state(identifier)
             title = {"desktop_missing": "Download " + label, "not_configured": "Connect to " + label, "restart_required": "Connect to " + label,
@@ -800,16 +803,39 @@ class Onboarding(Window):
 
     def activate_local(self, identifier):
         _, label, switch, url = next(row for row in LOCAL_CLIENTS + LOCAL_GUIDES if row[0] == identifier)
-        state = self.client.client_state(identifier) if switch else ""
-        if not switch or state == "desktop_missing":
+        if not switch:
+            self.show_guide(label)
+            return
+        state = self.client.client_state(identifier)
+        if state == "desktop_missing":
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
-            if switch:
-                self.client.integration_message = "Install {}, click Refresh Status, then Connect on the same card.".format(label)
-                self.update_status()
+            self.client.integration_message = "Install {}, click Refresh Status, then Connect on the same card.".format(label)
+            self.update_status()
         elif state in ("not_configured", "restart_required", "configured", "install_failed"):
             self.client.start_integration("Install", identifier, ["-" + switch])
         else:
             self.client.refresh_agents()
+
+    def show_guide(self, label):
+        """Scroll the guide to a client's numbered heading and mark it for a moment."""
+        heading = self.detail.document().find(QtCore.QRegularExpression(r"^\d+\. " + QtCore.QRegularExpression.escape(label) + "$"))
+        if heading.isNull():
+            return
+        # In a narrow window the cards stack up and the whole page scrolls, so the guide itself may be out of view.
+        page = self.detail.parentWidget()
+        while page is not None and not isinstance(page, QtWidgets.QScrollArea):
+            page = page.parentWidget()
+        if page is not None:
+            page.ensureWidgetVisible(self.detail, 0, 0)
+        scrollbar = self.detail.verticalScrollBar()
+        scrollbar.setValue(scrollbar.value() + self.detail.cursorRect(heading).top() - 8)
+        # The last heading cannot reach the top, so a short highlight shows which one was meant.
+        mark = QtWidgets.QTextEdit.ExtraSelection()
+        mark.cursor = heading
+        mark.format.setBackground(QtGui.QColor(themes.style("@selection_background")))
+        mark.format.setForeground(QtGui.QColor(themes.style("@selected_text")))
+        self.detail.setExtraSelections([mark])
+        self.guide_timer.start(1800)
 
     def open_link(self, url):
         if url.scheme() == "https":

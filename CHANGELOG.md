@@ -4,6 +4,7 @@
 
 ## 1.9.2 - 2026-12-28
 
+- Changed: The Strata and Orca cards in Use Local Models scroll to their steps in the guide below and mark the heading for a moment, instead of opening a website. The steps still link the official pages.
 - Improved: AI Client Setup shows what matters in colored groups: red for an error, amber when something is left to do, green when a client is ready. The same message is no longer shown twice.
 - Fixed: OpenCode installed with the desktop app from opencode.ai is found in its real folder, `ai.opencode.desktop`, by AI Client Setup and by the chat in the panel. 1.9.1 looked only in folders whose name starts with OpenCode, and the chat did not look for the desktop app at all.
 - Fixed: T3 Code stays connected after it saves its settings in its own format. AI Client Setup reads and writes that format, and uninstall removes the entry. T3 Code (Beta) is recognized too.

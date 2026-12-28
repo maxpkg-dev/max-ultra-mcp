@@ -387,10 +387,30 @@ def run():
         assert tint("Synthetic start") == "" and tint("Synthetic failure") == role("error")
         assert tint("<detail> opencode") == role("error") and tint("<detail> t3code") == role("success")
         assert tint("Get a local model") == "", 'The guide is not part of a group'
+        # Strata and Orca show their steps in the guide; the site opens only from the link there.
+        onboarding.apply_mode()
+        for size in ((670, 570), (340, 420)):
+            onboarding.resize(*size)
+            application.processEvents()
+            with patch.object(QtGui.QDesktopServices, 'openUrl') as opened:
+                for number, label in ((4, "Strata"), (5, "Orca")):
+                    onboarding.detail.verticalScrollBar().setValue(0)
+                    onboarding.activate_local(label.lower())
+                    application.processEvents()
+                    marks = onboarding.detail.extraSelections()
+                    assert [mark.cursor.selectedText() for mark in marks] == ["{}. {}".format(number, label)]
+                    place = onboarding.detail.cursorRect(marks[0].cursor)
+                    assert onboarding.detail.viewport().rect().contains(place.center()), (size, label, 'heading is in view')
+                    assert not onboarding.detail.visibleRegion().isEmpty(), (size, label, 'guide is in view')
+                assert not opened.called, 'A guide card does not open the site'
+        onboarding.guide_timer.timeout.emit()
+        assert not onboarding.detail.extraSelections()
+        onboarding.resize(670, 570)
         onboarding.mode = "cloud"
         onboarding.update_status()
         assert [tint("<detail> " + identifier) for identifier in ("openai", "claudeCode", "antigravity")] == [role("error"), role("warning"), role("info")]
         client.integration_result, client.integration_message, client.integration_steps, client.client_state, onboarding.mode = saved
+        onboarding.apply_mode()
         onboarding.update_status()
         client.integration = SimpleNamespace(started=200.0)
         with patch("max_ultra.dialogs.time.monotonic", return_value=200.2):
