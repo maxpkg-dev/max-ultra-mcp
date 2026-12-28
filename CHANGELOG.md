@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.9.2 - 2026-12-28
+
 - Fixed: OpenCode installed with the desktop app from opencode.ai is found in its real folder, `ai.opencode.desktop`, by AI Client Setup and by the chat in the panel. 1.9.1 looked only in folders whose name starts with OpenCode, and the chat did not look for the desktop app at all.
 - Fixed: T3 Code stays connected after it saves its settings in its own format. AI Client Setup reads and writes that format, and uninstall removes the entry. T3 Code (Beta) is recognized too.
 - Fixed: AI Client Setup no longer shows OpenCode as not connected when a freshly started OpenCode reports no servers on its first answer.
