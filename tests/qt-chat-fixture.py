@@ -222,6 +222,43 @@ def run():
         assert not failed.retry_button.isVisibleTo(view) and not sent.actions_allowed
         view.set_read_only("")
         assert failed.retry_button.isVisibleTo(view) and sent.actions_allowed
+        # The viewport button attaches the active viewport as a picture, like any attachment, and sends nothing.
+        captured, original_capture = [], chat.capture_viewport
+        def fake_capture(path):
+            captured.append(Path(path))
+            image = QtGui.QImage(64, 40, QtGui.QImage.Format_RGB32)
+            image.fill(0xff3a6ea5)
+            image.save(str(path), "PNG")
+        chat.capture_viewport = fake_capture
+        try:
+            started = len(ScriptedRun.started)
+            assert view.composer_actions.indexOf(view.viewport_button) == view.composer_actions.indexOf(view.attach_button) - 1
+            assert "viewport" in view.viewport_button.toolTip() and "not the screen" in view.viewport_button.toolTip()
+            view.viewport_button.click()
+            assert len(captured) == 1 and captured[0].name.startswith("viewport-") and captured[0].suffix == ".png"
+            assert [Path(path) for path in view.attachments.files] == captured and len(ScriptedRun.started) == started
+            def broken(path):
+                raise RuntimeError("no viewport")
+            chat.capture_viewport = broken
+            view.viewport_button.click()
+            assert [Path(path) for path in view.attachments.files] == captured
+            view.attachments.take()
+            view.set_read_only("Gone.")
+            assert not view.viewport_button.isEnabled()
+            view.set_read_only("")
+            assert view.viewport_button.isEnabled()
+            # It fits a narrow panel: the three buttons stay inside the message box and the input keeps room.
+            for width in (240, 300, 760, 1800):
+                panel.resize(width, 900 if width >= 1800 else 640)
+                application.processEvents()
+                box = view.composer.rect()
+                for button in (view.viewport_button, view.attach_button, view.send_button):
+                    assert box.contains(QtCore.QRect(button.mapTo(view.composer, QtCore.QPoint(0, 0)), button.size())), (width, button.text())
+                assert view.viewport_button.size() == view.attach_button.size() and view.input.width() >= 60, (width, view.input.width())
+            panel.resize(760, 640)
+            application.processEvents()
+        finally:
+            chat.capture_viewport = original_capture
         # A finished reply flashes Max on the taskbar when Max is in the background and marks Chat while the log shows.
         flashes, active = [], [False]
         original_active, original_flash = chat.max_is_active, chat.flash_taskbar

@@ -1251,6 +1251,24 @@ MODE_STYLE = ("QFrame#modeSwitch { background:@recessed_background; border:1px s
               " QFrame#modeSwitch QToolButton:focus { border:1px solid @focus_border; }")
 
 
+def capture_viewport(path):
+    """Save the active viewport as it is shown now, on the main thread: no maximize, redraw, view or selection change."""
+    from pymxs import runtime as rt
+    bitmap = rt.gw.getViewportDib()
+    if bitmap is None:
+        raise RuntimeError("3ds Max returned no viewport picture.")
+    try:
+        bitmap.filename = str(path)
+        try:
+            rt.save(bitmap, quiet=True)
+        except Exception:
+            rt.save(bitmap)
+    finally:
+        rt.close(bitmap)
+    if not Path(path).is_file():
+        raise RuntimeError("The viewport picture was not saved.")
+
+
 def max_is_active():
     """True while 3ds Max (this Qt application) has the focus of the desktop."""
     return QtWidgets.QApplication.applicationState() == Qt.ApplicationActive
@@ -2028,6 +2046,10 @@ class ChatView(QtWidgets.QWidget):
         self.attach_button = action(self.root, "paperclip", "Attach Files", self.choose_files)
         self.attach_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.attach_button.setToolTip("Attach images, PDFs or other files; you can also drop files here or paste a picture")
+        self.viewport_button = action(self.root, "viewport-capture", "Attach Viewport", self.attach_viewport)
+        self.viewport_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.viewport_button.setToolTip("Attach a picture of the active 3ds Max viewport as it is now (only the viewport, not the screen); it is sent with your next message")
+        self.viewport_button.setAccessibleName("Attach a picture of the active viewport")
         self.mic_button = action(self.root, "mic", "Dictate", self.dictate)
         self.mic_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.mic_button.setToolTip("Dictate with Windows voice typing (Win+H); speak, then press Enter to send")
@@ -2038,6 +2060,7 @@ class ChatView(QtWidgets.QWidget):
         self.composer_actions = QtWidgets.QHBoxLayout()
         self.composer_actions.setContentsMargins(0, 0, 0, 0)
         self.composer_actions.setSpacing(2)
+        self.composer_actions.addWidget(self.viewport_button)
         self.composer_actions.addWidget(self.attach_button)
         self.composer_actions.addWidget(self.send_button)
         composer.addLayout(self.composer_actions)
@@ -2599,6 +2622,7 @@ class ChatView(QtWidgets.QWidget):
         self.resume_bar.setVisible(self.read_only)
         self.input.setEnabled(not self.read_only)
         self.attach_button.setEnabled(not self.read_only)
+        self.viewport_button.setEnabled(not self.read_only)
         self.update_send_button()
         self.update_message_actions()
 
@@ -2838,24 +2862,46 @@ class ChatView(QtWidgets.QWidget):
             self.attachments.add(path)
         self.input.setFocus()
 
+    def attachment_path(self, prefix):
+        """A new PNG path in the chat's attachment folder, or None when the folder cannot be made."""
+        folder = Path(getattr(self.client, "state_directory", self.root)) / "chat" / "attachments"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self.log("warning", "Picture was not saved: {}".format(error))
+            return None
+        path = folder / "{}-{}.png".format(prefix, time.strftime("%Y%m%d-%H%M%S"))
+        number = 1
+        while path.exists():
+            number += 1
+            path = folder / "{}-{}-{}.png".format(prefix, time.strftime("%Y%m%d-%H%M%S"), number)
+        return path
+
     def attach_image(self, image):
         """A pasted picture is saved as PNG in the chat folder, then attached like a file."""
         image = QtGui.QImage(image)
         if image.isNull():
             return
-        folder = Path(getattr(self.client, "state_directory", self.root)) / "chat" / "attachments"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except OSError as error:
-            self.log("warning", "Pasted picture was not saved: {}".format(error))
-            return
-        path = folder / "pasted-{}.png".format(time.strftime("%Y%m%d-%H%M%S"))
-        number = 1
-        while path.exists():
-            number += 1
-            path = folder / "pasted-{}-{}.png".format(time.strftime("%Y%m%d-%H%M%S"), number)
-        if image.save(str(path), "PNG"):
+        path = self.attachment_path("pasted")
+        if path is not None and image.save(str(path), "PNG"):
             self.attachments.add(path)
+
+    def attach_viewport(self):
+        """The active viewport as it is now becomes a normal attachment; nothing is sent."""
+        if self.read_only:
+            return
+        path = self.attachment_path("viewport")
+        if path is None:
+            return
+        try:
+            capture_viewport(path)
+        except Exception as error:
+            self.log("warning", "The viewport could not be captured: {}".format(error))
+            QtWidgets.QToolTip.showText(self.viewport_button.mapToGlobal(QtCore.QPoint(0, self.viewport_button.height())),
+                                        "The viewport could not be captured: {}".format(error), self.viewport_button)
+            return
+        self.attachments.add(path)
+        self.input.setFocus()
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() or event.mimeData().hasImage():
@@ -2999,8 +3045,9 @@ class ChatView(QtWidgets.QWidget):
             button.setFixedHeight(small)
             button.setIconSize(QtCore.QSize(small - 10, small - 10))
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.attach_button.setFixedSize(button_size, button_size)
-        self.attach_button.setIconSize(QtCore.QSize(glyph, glyph))
+        for button in (self.viewport_button, self.attach_button):
+            button.setFixedSize(button_size, button_size)
+            button.setIconSize(QtCore.QSize(glyph, glyph))
         # The row under the message box is miniature: small pickers and a small microphone of one height.
         mini = 16 if tiny else 30 if extra_large else 24 if large else 20
         for combo in (self.model_picker, self.effort_picker):

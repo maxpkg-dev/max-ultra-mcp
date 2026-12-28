@@ -212,6 +212,7 @@ assets/icons/arrow-left.svg
 assets/icons/folder-open.svg
 assets/icons/file-archive.svg
 assets/icons/trash-2.svg
+assets/icons/viewport-capture.svg
 assets/icons/send.svg
 assets/icons/book-open.svg
 assets/icons/globe.svg
