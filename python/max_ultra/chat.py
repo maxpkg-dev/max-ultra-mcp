@@ -817,6 +817,77 @@ class StatBadge(QtWidgets.QLabel):
             HOVER_TIP[0].hide()
 
 
+class Thumbnail(QtWidgets.QToolButton):
+    """A small rounded picture; a click opens the original in the viewer Windows uses for pictures."""
+    SOURCE_EDGE = 640
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        self.path = Path(path)
+        reader = QtGui.QImageReader(str(self.path))
+        reader.setAutoTransform(True)
+        size = reader.size()
+        if size.isValid() and max(size.width(), size.height()) > self.SOURCE_EDGE:
+            # Large renders are decoded small: the strip never needs their full size.
+            reader.setScaledSize(size.scaled(self.SOURCE_EDGE, self.SOURCE_EDGE, Qt.KeepAspectRatio))
+        self.source = QtGui.QImage(reader.read())
+        self.shown = QtGui.QPixmap()
+        self.wanted = QtCore.QSize(48, 48)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setToolTip(self.path.name + "\nClick to open")
+        self.setAccessibleName("Open picture " + self.path.name)
+        self.setStyleSheet("QToolButton { background:transparent; border:none; padding:0px; min-width:0; min-height:0; }")
+        self.clicked.connect(self.open)
+
+    def valid(self):
+        return not self.source.isNull()
+
+    def pixmap(self):
+        return self.shown
+
+    def sizeHint(self):
+        # A style sheet resets a fixed size when it is applied, so the layout asks for the size here.
+        return self.wanted
+
+    minimumSizeHint = sizeHint
+
+    def open(self):
+        if self.path.is_file():
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.path)))
+
+    def set_edge(self, edge):
+        """Height in pixels; the width follows the picture, and very wide or tall ones are cropped to their middle."""
+        if not self.valid():
+            self.hide()
+            return
+        width = max(round(edge * 0.75), min(round(edge * 1.9), round(edge * self.source.width() / max(1, self.source.height()))))
+        ratio = self.devicePixelRatioF()
+        target = QtCore.QSize(round(width * ratio), round(edge * ratio))
+        image = self.source.scaled(target, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        image = image.copy((image.width() - target.width()) // 2, (image.height() - target.height()) // 2, target.width(), target.height())
+        self.shown = QtGui.QPixmap.fromImage(image)
+        self.shown.setDevicePixelRatio(ratio)
+        self.wanted = QtCore.QSize(width, edge)
+        self.setFixedSize(self.wanted)
+        self.updateGeometry()
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        frame = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        shape = QtGui.QPainterPath()
+        shape.addRoundedRect(frame, 6, 6)
+        painter.setClipPath(shape)
+        painter.drawPixmap(0, 0, self.shown)
+        painter.setClipping(False)
+        marked = self.underMouse() or self.hasFocus()
+        painter.setPen(QtGui.QPen(QtGui.QColor(themes.style("@accent" if marked else "@field_border")), 1))
+        painter.drawPath(shape)
+        painter.end()
+
+
 class ToolSteps(QtWidgets.QFrame):
     """Consecutive tool calls as one compact recessed list."""
     def __init__(self, root, parent=None):
@@ -825,6 +896,7 @@ class ToolSteps(QtWidgets.QFrame):
         self.setObjectName("chatSteps")
         themes.set_style(self, STEPS_STYLE)
         self.rows = {}
+        self.pictures = {}
         self.clocks = {}
         self.started = {}
         self.seconds = {}
@@ -887,6 +959,21 @@ class ToolSteps(QtWidgets.QFrame):
             return True
         return False
 
+    def add_pictures(self, identifier, paths):
+        """Small previews of the pictures a step returned, right under that step."""
+        thumbnails = [thumbnail for thumbnail in (Thumbnail(path) for path in paths) if thumbnail.valid()]
+        if identifier not in self.rows or identifier in self.pictures or not thumbnails:
+            return
+        strip = QtWidgets.QWidget(self)
+        strip.setStyleSheet("background:transparent")
+        flow = FlowLayout(strip, 6)
+        flow.setContentsMargins(20, 2, 0, 4)
+        for thumbnail in thumbnails:
+            flow.addWidget(thumbnail)
+        self.pictures[identifier] = thumbnails
+        self.layout_.insertWidget(self.layout_.indexOf(self.rows[identifier][3]) + 1, strip)
+        self.set_points(self.points)
+
     def finish_all(self, ok):
         for identifier, (status, _, _, _) in self.rows.items():
             if status.state == "running":
@@ -902,6 +989,9 @@ class ToolSteps(QtWidgets.QFrame):
             set_font(error, "QLabel { color:@log_error; background:transparent; padding-left:20px; }", points - 1)
         for clock in self.clocks.values():
             set_font(clock, "QLabel { color:@muted_text; background:transparent; }", points - 2)
+        for thumbnails in self.pictures.values():
+            for thumbnail in thumbnails:
+                thumbnail.set_edge(max(48, round(points * 7.5)))
 
     def refresh_icons(self):
         for status, _, _, _ in self.rows.values():
@@ -1004,6 +1094,18 @@ class AssistantMessage(QtWidgets.QWidget):
             self.insert(self.parts[-1])
         self.parts[-1].add(identifier, name, detail, seconds)
 
+    def tool_name(self, identifier):
+        for part in reversed(self.parts):
+            if isinstance(part, ToolSteps) and identifier in part.rows:
+                return part.rows[identifier][1].text()
+        return ""
+
+    def add_pictures(self, identifier, paths):
+        for part in reversed(self.parts):
+            if isinstance(part, ToolSteps) and identifier in part.rows:
+                part.add_pictures(identifier, paths)
+                return
+
     def finish_tool(self, identifier, ok, detail):
         for part in reversed(self.parts):
             if isinstance(part, ToolSteps) and part.finish(identifier, ok, detail):
@@ -1080,21 +1182,13 @@ class UserMessage(QtWidgets.QWidget):
         # What the user typed, without the attachment line of the bubble.
         self.message = message if message is not None else strip_caption(text, self.files)
         self.actions_allowed = True
-        row = QtWidgets.QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
-        row.addStretch(1)
+        column = QtWidgets.QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
         root = Path(__file__).resolve().parents[2]
         self.copy_button = message_copy_button(root, "Copy Message", lambda: self.label.text())
-        self.copy_button.hide()
         self.edit_button = message_action_button(root, "pencil", "Edit", "Put this message and its attachments back in the message box to change it."
                                                  " Sending it adds a new message; the earlier conversation stays as it is.", lambda: None)
-        policy = self.edit_button.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.edit_button.setSizePolicy(policy)
-        self.edit_button.hide()
-        row.addWidget(self.edit_button, 0, Qt.AlignBottom)
-        row.addWidget(self.copy_button, 0, Qt.AlignBottom)
         self.bubble = QtWidgets.QFrame()
         self.bubble.setObjectName("chatBubble")
         themes.set_style(self.bubble, BUBBLE_STYLE)
@@ -1107,10 +1201,7 @@ class UserMessage(QtWidgets.QWidget):
             strip = QtWidgets.QHBoxLayout()
             strip.setSpacing(6)
             for path in images:
-                preview = QtWidgets.QLabel()
-                preview.setToolTip(path.name)
-                preview.setStyleSheet("background:transparent")
-                preview.source = QtGui.QPixmap(str(path))
+                preview = Thumbnail(path)
                 strip.addWidget(preview)
                 self.previews.append(preview)
             strip.addStretch(1)
@@ -1122,22 +1213,23 @@ class UserMessage(QtWidgets.QWidget):
         # The conversation's own menu replaces the label's standard one.
         self.label.setContextMenuPolicy(Qt.NoContextMenu)
         inner.addWidget(self.label)
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
         row.addWidget(self.bubble)
-
-    def enterEvent(self, event):
-        self.copy_button.show()
-        self.edit_button.setVisible(self.actions_allowed)
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self.copy_button.hide()
-        self.edit_button.hide()
-        super().leaveEvent(event)
+        column.addLayout(row)
+        # Edit and Copy stay visible under the bubble, at its right edge, like the row under a reply.
+        actions = QtWidgets.QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(4)
+        actions.addStretch(1)
+        actions.addWidget(self.edit_button)
+        actions.addWidget(self.copy_button)
+        column.addLayout(actions)
 
     def set_actions_allowed(self, allowed):
         self.actions_allowed = allowed
-        if not allowed:
-            self.edit_button.hide()
+        self.edit_button.setVisible(allowed)
 
     def set_limits(self, width, points):
         set_font(self.label, "QLabel { background:transparent; color:@text; }", points)
@@ -1145,17 +1237,12 @@ class UserMessage(QtWidgets.QWidget):
         size_copy_button(self.edit_button, points)
         limit = max(120, int(width * 0.8))
         natural = self.label.fontMetrics().boundingRect(0, 0, 100000, 1000, 0, self.label.text()).width() + 24
-        edge = max(48, round(points * 9))
         shown = 0
+        edge = max(48, round(points * 7.5))
         for preview in self.previews:
-            if preview.source.isNull():
-                preview.hide()
-                continue
-            ratio = preview.devicePixelRatioF()
-            pixmap = preview.source.scaled(int(edge * 1.5 * ratio), int(edge * ratio), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            pixmap.setDevicePixelRatio(ratio)
-            preview.setPixmap(pixmap)
-            shown += int(pixmap.width() / ratio) + 6
+            preview.set_edge(edge)
+            if preview.valid():
+                shown += preview.wanted.width() + 6
         natural = max(natural, shown + 18)
         self.bubble.setFixedWidth(min(limit, natural))
 
@@ -1435,11 +1522,12 @@ class FlowLayout(QtWidgets.QLayout):
         return True
 
     def heightForWidth(self, width):
-        return self.arrange(QtCore.QRect(0, 0, width, 0), False)
+        margins = self.contentsMargins()
+        return self.arrange(QtCore.QRect(0, 0, width - margins.left() - margins.right(), 0), False) + margins.top() + margins.bottom()
 
     def setGeometry(self, rect):
         super().setGeometry(rect)
-        self.arrange(rect, True)
+        self.arrange(rect.marginsRemoved(self.contentsMargins()), True)
 
     def sizeHint(self):
         return self.minimumSize()
@@ -1448,7 +1536,8 @@ class FlowLayout(QtWidgets.QLayout):
         size = QtCore.QSize()
         for item in self.items:
             size = size.expandedTo(item.minimumSize())
-        return size
+        margins = self.contentsMargins()
+        return size + QtCore.QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
 
     def arrange(self, rect, apply):
         x, y, line = rect.x(), rect.y(), 0
@@ -1467,8 +1556,32 @@ class FlowLayout(QtWidgets.QLayout):
         return y + line - rect.y()
 
 
+class PictureChip(QtWidgets.QWidget):
+    """An attached picture as a small preview with its own remove button in the corner."""
+    def __init__(self, root, path, remove, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet("background:transparent")
+        self.thumbnail = Thumbnail(path, self)
+        self.close_button = action(root, "close", "Remove", remove, self)
+        self.close_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.close_button.setMinimumSize(0, 0)
+        self.close_button.setToolTip("Remove " + self.thumbnail.path.name)
+        self.close_button.setAccessibleName("Remove attachment " + self.thumbnail.path.name)
+
+    def set_points(self, points):
+        self.thumbnail.set_edge(max(32, round(points * 4.4)))
+        self.setFixedSize(self.thumbnail.wanted)
+        edge = max(14, round(points * 1.5))
+        themes.set_style(self.close_button, "QToolButton { background:@recessed_background; border:1px solid @field_border; border-radius:%dpx; padding:0px; min-width:0; min-height:0; }"
+                         " QToolButton:hover { border-color:@accent; }" % (edge // 2))
+        self.close_button.setFixedSize(edge, edge)
+        self.close_button.setIconSize(QtCore.QSize(edge - 6, edge - 6))
+        self.close_button.move(self.width() - edge - 2, 2)
+        self.close_button.raise_()
+
+
 class AttachmentBar(QtWidgets.QWidget):
-    """Files that go with the next message, as removable pills above the message box."""
+    """Files that go with the next message above the message box: pictures as small previews, other files as pills."""
     changed = QtCore.Signal()
 
     def __init__(self, root, parent=None):
@@ -1503,6 +1616,15 @@ class AttachmentBar(QtWidgets.QWidget):
             chip.deleteLater()
         self.chips = []
         for path in self.files:
+            if path.suffix.lower() in IMAGE_SUFFIXES:
+                chip = PictureChip(self.root, path, lambda checked=False, item=path: self.remove(item), self)
+                if chip.thumbnail.valid():
+                    self.layout_.addWidget(chip)
+                    self.chips.append(chip)
+                    continue
+                # A picture Qt cannot read stays a pill with its name.
+                chip.hide()
+                chip.deleteLater()
             chip = QtWidgets.QToolButton()
             chip.setText(path.name)
             chip.setIcon(QtGui.QIcon(str(self.root / "assets/icons/close.svg")))
@@ -1521,6 +1643,9 @@ class AttachmentBar(QtWidgets.QWidget):
     def set_points(self, points):
         self.points = points
         for chip in self.chips:
+            if isinstance(chip, PictureChip):
+                chip.set_points(points)
+                continue
             height = max(16, round(points * 2.1))
             set_font(chip, "QToolButton { background:@recessed_background; border:1px solid @field_border; border-radius:%dpx; padding:0px %dpx; color:@text; min-height:0; }" % (height // 2, max(4, height // 3)), points - 1)
             chip.setFixedHeight(height)
@@ -2034,6 +2159,13 @@ class ChatView(QtWidgets.QWidget):
         self.content.installEventFilter(self)
         self.scroll.viewport().installEventFilter(self)
         field.addWidget(self.scroll, 1)
+        # Floats over the conversation while the user reads further up; it never takes room in the layout.
+        self.latest_button = action(self.root, "arrow-down", "Go to Latest", self.scroll_to_latest, self.scroll)
+        self.latest_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.latest_button.setToolTip("Go to the latest message")
+        self.latest_button.setAccessibleName("Go to the latest message")
+        self.latest_button.setMinimumSize(0, 0)
+        self.latest_button.hide()
         self.empty = self.build_empty_state()
         self.list.insertWidget(0, self.empty)
         outer.addWidget(self.field, 1)
@@ -2131,7 +2263,24 @@ class ChatView(QtWidgets.QWidget):
             target = self.content.childAt(self.content.mapFromGlobal(position)) or self.content
             self.show_context_menu(target, position)
             return True
+        if event.type() == QtCore.QEvent.Resize and watched is self.scroll.viewport():
+            self.place_latest()
         return super().eventFilter(watched, event)
+
+    def scroll_to_latest(self):
+        self.following = True
+        self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum())
+        self.update_latest()
+
+    def update_latest(self):
+        """The button shows only when the end of the conversation is out of view."""
+        bar = self.scroll.verticalScrollBar()
+        self.latest_button.setVisible(bool(self.messages) and not self.following and bar.maximum() - bar.value() > 8)
+        self.latest_button.raise_()
+
+    def place_latest(self):
+        view, button = self.scroll.viewport(), self.latest_button
+        button.move(view.x() + (view.width() - button.width()) // 2, view.y() + view.height() - button.height() - max(4, button.height() // 4))
 
     def menu_context(self, widget, position):
         """What is under the pointer: the message, a code block, a text widget, a link and the selection."""
@@ -2307,7 +2456,10 @@ class ChatView(QtWidgets.QWidget):
     def update_empty_text(self):
         label = adapter_for(self.client_id).label
         themes.set_label(self.empty_label, link_text("Ask {} to work in this 3ds Max scene. It uses the Max Ultra MCP tools you connected in AI Client Setup.".format(label)))
-        self.empty_hint.setText("This built-in chat has fewer features than the {0} app. If you can use the {0} app, it works best there.".format(label))
+        note = "This built-in chat has fewer features than the {0} app: for example, it does not ask before each action. For long tasks, the {0} app works best.".format(label)
+        self.empty_hint.setText(note)
+        # The note leaves with the first message; the agent picker keeps it within reach.
+        self.picker.setToolTip(note)
 
     def open_link(self, address):
         if address == SETUP_LINK:
@@ -2512,10 +2664,12 @@ class ChatView(QtWidgets.QWidget):
     def track_follow(self, value):
         bar = self.scroll.verticalScrollBar()
         self.following = value >= bar.maximum() - 8
+        self.update_latest()
 
     def keep_following(self, minimum, maximum):
         if self.following:
             self.scroll.verticalScrollBar().setValue(maximum)
+        self.update_latest()
 
     HISTORY_LIMIT = 200
 
@@ -2535,6 +2689,7 @@ class ChatView(QtWidgets.QWidget):
                         parts.append({"text": part.text})
                     elif isinstance(part, ToolSteps):
                         parts.append({"steps": [[title.text(), note.text(), status.state, part.seconds.get(identifier)]
+                                                + ([[thumbnail.path.name for thumbnail in part.pictures[identifier]]] if identifier in part.pictures else [])
                                                 for identifier, (status, title, note, _) in part.rows.items()]})
                 entries.append({"role": "assistant", "label": widget.caption.text(), "parts": parts,
                                 "stats_data": widget.stats_data, "cost": widget.cost, "failed": widget.failed})
@@ -2685,14 +2840,16 @@ class ChatView(QtWidgets.QWidget):
                         message.add_text(str(part["text"]))
                     elif isinstance(part, dict) and isinstance(part.get("steps"), list):
                         for index, step in enumerate(part["steps"]):
-                            if isinstance(step, list) and len(step) in (3, 4):
+                            if isinstance(step, list) and len(step) in (3, 4, 5):
                                 identifier = "restored-{}-{}".format(number, index)
-                                seconds = step[3] if len(step) == 4 and isinstance(step[3], (int, float)) else None
+                                seconds = step[3] if len(step) > 3 and isinstance(step[3], (int, float)) else None
                                 message.add_tool(identifier, str(step[0]), str(step[1]), seconds)
                                 if seconds is None:
                                     # Saved before steps were timed: keep the time empty.
                                     message.parts[-1].seconds[identifier] = None
                                 message.finish_tool(identifier, step[2] != "failed", "")
+                                if len(step) == 5 and isinstance(step[4], list):
+                                    message.add_pictures(identifier, [path for path in map(self.store.picture_path, step[4]) if path is not None])
                 message.finish(entry.get("failed") is not True)
                 message.cost = entry.get("cost") if isinstance(entry.get("cost"), (int, float)) else None
                 data = entry.get("stats_data")
@@ -2884,6 +3041,16 @@ class ChatView(QtWidgets.QWidget):
             path = folder / "{}-{}-{}.png".format(prefix, time.strftime("%Y%m%d-%H%M%S"), number)
         return path
 
+    def save_pictures(self, images):
+        """Pictures a step returned, kept beside the saved chats so History shows them again."""
+        paths = []
+        for data, suffix in images:
+            try:
+                paths.append(self.store.save_picture(data, suffix))
+            except OSError as error:
+                self.log("warning", "Picture was not saved: {}".format(error))
+        return paths
+
     def attach_image(self, image):
         """A pasted picture is saved as PNG in the chat folder, then attached like a file."""
         image = QtGui.QImage(image)
@@ -2996,6 +3163,10 @@ class ChatView(QtWidgets.QWidget):
                 message.set_running(True, "Working in 3ds Max...")
             elif kind == "tool_done":
                 message.finish_tool(event["id"], event["ok"], event.get("detail", ""))
+                # Only what Max Ultra MCP captured or rendered: a file the agent read is already the user's own.
+                name = message.tool_name(event["id"])
+                if event.get("images") and name.startswith("max_") and not name.startswith("max_skill"):
+                    message.add_pictures(event["id"], self.save_pictures(event["images"]))
             elif kind == "notice":
                 message.add_banner(event["text"], "warning")
             elif kind == "done":
@@ -3055,6 +3226,12 @@ class ChatView(QtWidgets.QWidget):
         for button in (self.viewport_button, self.attach_button):
             button.setFixedSize(button_size, button_size)
             button.setIconSize(QtCore.QSize(glyph, glyph))
+        edge = 20 if tiny else 38 if extra_large else 34 if large else 28
+        themes.set_style(self.latest_button, "QToolButton { background:@button_background; border:1px solid @border; border-radius:%dpx; padding:0px; min-width:0; min-height:0; }"
+                         " QToolButton:hover { background:@button_hover; border-color:@accent; }" % (edge // 2))
+        self.latest_button.setFixedSize(edge, edge)
+        self.latest_button.setIconSize(QtCore.QSize(edge // 2 + 2, edge // 2 + 2))
+        self.place_latest()
         # The row under the message box is miniature: small pickers and a small microphone of one height.
         mini = 16 if tiny else 30 if extra_large else 24 if large else 20
         for combo in (self.model_picker, self.effort_picker):

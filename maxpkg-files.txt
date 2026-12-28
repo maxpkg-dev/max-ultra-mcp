@@ -209,6 +209,7 @@ python/max_ultra/updates.py
 python/max_ultra/tasks.py
 scripts/maxpkg-uninstall.py
 assets/icons/arrow-left.svg
+assets/icons/arrow-down.svg
 assets/icons/folder-open.svg
 assets/icons/file-archive.svg
 assets/icons/trash-2.svg

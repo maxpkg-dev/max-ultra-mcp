@@ -427,13 +427,11 @@ def run():
             answer.copy_button.click()
             assert clipboard.text() == answer.plain_text() and "```maxscript" in clipboard.text() and "Material not found" not in clipboard.text()
             assert answer.copy_button.text() == "Copied" and answer.stats_layout.indexOf(answer.copy_button) == 0
-            assert user.copy_button.isHidden() and user.copy_button.sizePolicy().retainSizeWhenHidden()
-            user.enterEvent(QtGui.QEnterEvent(QtCore.QPointF(2, 2), QtCore.QPointF(2, 2), QtCore.QPointF(2, 2)) if hasattr(QtGui, "QEnterEvent") else QtCore.QEvent(QtCore.QEvent.Enter))
-            assert not user.copy_button.isHidden()
+            # Copy and Edit stay visible under the bubble, without hovering.
+            assert not user.copy_button.isHidden() and not user.edit_button.isHidden()
+            assert user.copy_button.geometry().top() >= user.bubble.geometry().bottom() and user.copy_button.geometry().right() == user.bubble.geometry().right()
             user.copy_button.click()
             assert clipboard.text() == user.label.text()
-            user.leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
-            assert user.copy_button.isHidden()
             # No copy while a reply is still being written, and none for a reply without text.
             writing = chat.AssistantMessage(ROOT, "Claude Code")
             writing.set_running(True)
@@ -659,6 +657,20 @@ def run():
         pasted.setImageData(picture)
         view.input.insertFromMimeData(pasted)
         assert len(view.attachments.files) == 2 and view.attachments.isVisible() and view.input.toPlainText() == ""
+        # The picture shows as a small preview, the PDF as a pill; the corner button removes the picture.
+        kinds = [isinstance(chip, chat.PictureChip) for chip in view.attachments.chips]
+        assert kinds == [False, True] and not view.attachments.chips[1].thumbnail.pixmap().isNull()
+        chip = view.attachments.chips[1]
+        assert chip.rect().contains(chip.close_button.geometry())
+        kept = view.attachments.files[1]
+        chip.close_button.click()
+        assert kept not in view.attachments.files and len(view.attachments.chips) == 1
+        view.attachments.add(kept)
+        unreadable = folder / "broken.png"
+        unreadable.write_bytes(b"not a picture")
+        view.attachments.add(unreadable)
+        assert not isinstance(view.attachments.chips[-1], chat.PictureChip)
+        view.attachments.remove(unreadable)
         pasted_file = view.attachments.files[1]
         assert pasted_file.parent == folder / "chat" / "attachments" and pasted_file.suffix == ".png" and pasted_file.is_file()
         view.input.setPlainText("Model this chair")
@@ -669,8 +681,67 @@ def run():
         assert "chair-dimensions.pdf" in bubble.label.text() and str(folder) not in bubble.label.text()
         assert len(bubble.previews) == 1 and bubble.previews[0].pixmap() is not None and not bubble.previews[0].pixmap().isNull()
         assert not view.attachments.files and not view.attachments.isVisible()
+        for width in (300, 560, 760):
+            panel.resize(width, 640)
+            pump(application, view, 3)
+            assert bubble.previews[0].size() == bubble.previews[0].wanted
+            assert bubble.label.height() >= bubble.label.heightForWidth(bubble.label.width()), (width, bubble.label.height(), bubble.label.heightForWidth(bubble.label.width()))
+        panel.resize(760, 860)
         pump(application, view)
         view.new_chat()
+        # Pictures returned by a Max Ultra MCP step show small under that step, are saved with the chat and come back with it.
+        returned = QtGui.QImage(1600, 700, QtGui.QImage.Format_RGB32)
+        returned.fill(0xff3a6ea5)
+        returned.save(str(folder / "returned.png"), "PNG")
+        shot = ((folder / "returned.png").read_bytes(), ".png")
+        original_queue = ScriptedRun.__init__
+        def with_pictures(self, *args, **kwargs):
+            original_queue(self, *args, **kwargs)
+            self.queue = [{"kind": "tool", "id": "shot", "name": "max_capture_viewport", "detail": "Check the chair"},
+                          {"kind": "tool_done", "id": "shot", "ok": True, "detail": "", "images": [shot]},
+                          {"kind": "tool", "id": "read", "name": "Read", "detail": "photo.png"},
+                          {"kind": "tool_done", "id": "read", "ok": True, "detail": "", "images": [shot]},
+                          {"kind": "text", "text": "\n\n".join("Line {}".format(number) for number in range(60))},
+                          {"kind": "done", "ok": True, "error": ""}]
+        ScriptedRun.__init__ = with_pictures
+        view.input.setPlainText("Show me the chair")
+        view.send_or_stop()
+        pump(application, view)
+        ScriptedRun.__init__ = original_queue
+        steps = [part for part in view.messages[-1].parts if isinstance(part, chat.ToolSteps)][0]
+        assert list(steps.pictures) == ["shot"] and len(steps.pictures["shot"]) == 1
+        small = steps.pictures["shot"][0]
+        # The size on screen is the wanted one, at every panel width, and no message is cut.
+        for width in (300, 560, 760):
+            panel.resize(width, 640)
+            pump(application, view, 3)
+            assert small.size() == small.wanted and small.height() >= 48, (width, small.size(), small.wanted)
+        panel.resize(760, 860)
+        pump(application, view, 3)
+        assert small.isVisibleTo(view) and small.height() <= 120 and small.width() <= small.height() * 2 and small.path.parent == folder / "chat" / "pictures"
+        opened_pictures, original_open = [], QtGui.QDesktopServices.openUrl
+        QtGui.QDesktopServices.openUrl = lambda url: opened_pictures.append(url.toLocalFile()) or True
+        small.click()
+        QtGui.QDesktopServices.openUrl = original_open
+        assert [Path(path) for path in opened_pictures] == [small.path]
+        # The round arrow shows only while the end of the conversation is out of view, and returns to it.
+        bar = view.scroll.verticalScrollBar()
+        assert bar.maximum() > 0 and view.latest_button.isHidden()
+        bar.setValue(0)
+        application.processEvents()
+        assert not view.latest_button.isHidden() and view.scroll.rect().contains(view.latest_button.geometry())
+        view.latest_button.click()
+        application.processEvents()
+        assert bar.value() == bar.maximum() and view.latest_button.isHidden() and view.following
+        picture_chat, picture_file = view.chat_id, small.path
+        view.new_chat()
+        assert view.latest_button.isHidden()
+        view.open_chat(picture_chat)
+        again = [part for part in view.messages[-1].parts if isinstance(part, chat.ToolSteps)][0]
+        assert [thumbnail.path for thumbnails in again.pictures.values() for thumbnail in thumbnails] == [picture_file]
+        view.new_chat()
+        view.store.delete(picture_chat)
+        assert not picture_file.exists()
         # The microphone focuses the message box and opens Windows voice typing; no keys are sent in the fixture.
         pressed = []
         original_press = chat.press_voice_typing
@@ -694,6 +765,7 @@ def run():
         view.remember_model("opus", "claude-opus-6-0")
         assert view.model_picker.itemText(view.model_picker.findData("opus")) == "Opus 6.0" and "resolved_claudeCode" in saved["chat"]
         assert view.empty_hint.text().startswith("This built-in chat has fewer features than the Claude Code app")
+        assert view.picker.toolTip() == view.empty_hint.text()
         view.model_picker.setCurrentIndex(view.model_picker.findData("opus"))
         view.effort_picker.setCurrentIndex(view.effort_picker.findData("high"))
         assert view.model_picker.width() != narrow and view.model_picker.width() < 120

@@ -3,6 +3,7 @@
 # Project website: https://3dground.net
 # Developed by Lukianenko Vasyl
 
+import base64
 import glob
 import json
 import os
@@ -173,6 +174,44 @@ def result_text(content):
     return ""
 
 
+PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+PICTURE_LIMIT = 4
+PICTURE_BASE64_LIMIT = 24 * 1024 * 1024
+
+
+def result_images(content):
+    """Pictures inside a tool result as (bytes, suffix). Claude Code nests them in a source, MCP results carry data and
+    mimeType, and OpenCode attaches files with a data: address. Anything else is left out."""
+    images = []
+    for part in content if isinstance(content, list) else []:
+        if not isinstance(part, dict):
+            continue
+        source = part.get("source") if isinstance(part.get("source"), dict) else part
+        mime = source.get("media_type") or source.get("mimeType") or source.get("mime") or ""
+        data = source.get("data")
+        url = source.get("url")
+        if not data and isinstance(url, str) and url.startswith("data:") and ";base64," in url:
+            head, data = url.split(";base64,", 1)
+            mime = head[5:]
+        if mime not in PICTURE_TYPES or not isinstance(data, str) or not data or len(data) > PICTURE_BASE64_LIMIT:
+            continue
+        try:
+            images.append((base64.b64decode(data, validate=True), PICTURE_TYPES[mime]))
+        except ValueError:
+            continue
+        if len(images) == PICTURE_LIMIT:
+            break
+    return images
+
+
+def tool_done(identifier, ok, detail="", content=None):
+    event = {"kind": "tool_done", "id": identifier, "ok": ok, "detail": detail}
+    images = result_images(content) if ok else []
+    if images:
+        event["images"] = images
+    return event
+
+
 def number(value):
     try:
         return max(0, int(value or 0))
@@ -325,7 +364,7 @@ class ClaudeCode(Adapter):
             for block in (event.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("tool_use_id") not in self.hidden:
                     failed = bool(block.get("is_error"))
-                    events.append({"kind": "tool_done", "id": block.get("tool_use_id", ""), "ok": not failed, "detail": first_line(result_text(block.get("content"))) if failed else ""})
+                    events.append(tool_done(block.get("tool_use_id", ""), not failed, first_line(result_text(block.get("content"))) if failed else "", block.get("content")))
             return events
         if kind == "result":
             failed = bool(event.get("is_error")) or event.get("subtype") not in (None, "success")
@@ -416,7 +455,8 @@ class Codex(Adapter):
                 return [{"kind": "tool", "id": item.get("id", ""), "name": name, "detail": tool_detail(item.get("arguments"))}]
             failed = item.get("status") == "failed" or bool(item.get("error"))
             return [{"kind": "tool", "id": item.get("id", ""), "name": name, "detail": tool_detail(item.get("arguments"))},
-                    {"kind": "tool_done", "id": item.get("id", ""), "ok": not failed, "detail": first_line(result_text(item.get("error"))) if failed else ""}]
+                    tool_done(item.get("id", ""), not failed, first_line(result_text(item.get("error"))) if failed else "",
+                              (item.get("result") or {}).get("content") if isinstance(item.get("result"), dict) else None)]
         if kind in ("item.started", "item.completed") and item.get("type") == "command_execution":
             if kind == "item.started":
                 return [{"kind": "tool", "id": item.get("id", ""), "name": "shell", "detail": first_line(item.get("command"), 80)}]
@@ -595,7 +635,7 @@ class OpenCode(Adapter):
             events.append({"kind": "tool", "id": identifier, "name": short_tool_name(part.get("tool")), "detail": tool_detail(state.get("input"))})
             if state.get("status") in ("completed", "error"):
                 failed = state.get("status") == "error"
-                events.append({"kind": "tool_done", "id": identifier, "ok": not failed, "detail": first_line(state.get("error")) if failed else ""})
+                events.append(tool_done(identifier, not failed, first_line(state.get("error")) if failed else "", state.get("attachments")))
         elif kind == "step_finish":
             # Each step reports its tokens and, for paid providers, its price; the reply total is sent on exit.
             tokens = part.get("tokens") or {}

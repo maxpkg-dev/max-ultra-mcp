@@ -3,6 +3,7 @@
 # Project website: https://3dground.net
 # Developed by Lukianenko Vasyl
 
+import base64
 import json
 import os
 import pathlib
@@ -49,6 +50,23 @@ def drain(run, seconds=20):
 
 
 class AdapterTests(unittest.TestCase):
+    def test_pictures_in_tool_results(self):
+        data = base64.b64encode(b"picture").decode("ascii")
+        claude = agents.ClaudeCode()
+        done = claude.parse({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": [
+            {"type": "text", "text": "ok"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]}})
+        self.assertEqual(done[0]["images"], [(b"picture", ".png")])
+        codex = agents.Codex().parse({"type": "item.completed", "item": {"id": "b", "type": "mcp_tool_call", "tool": "max_capture_viewport", "status": "completed",
+            "result": {"content": [{"type": "image", "data": data, "mimeType": "image/jpeg"}]}}})
+        self.assertEqual(codex[1]["images"], [(b"picture", ".jpg")])
+        opencode = agents.OpenCode().parse({"type": "tool_use", "part": {"callID": "c", "tool": "max_capture_viewport", "state": {"status": "completed",
+            "attachments": [{"type": "file", "mime": "image/png", "url": "data:image/png;base64," + data}]}}})
+        self.assertEqual(opencode[-1]["images"], [(b"picture", ".png")])
+        for bad in (None, "text", [{"type": "image", "data": "%%%", "mimeType": "image/png"}], [{"type": "image", "data": data, "mimeType": "image/svg+xml"}],
+                    [{"type": "file", "mime": "image/png", "url": "https://example.com/a.png"}]):
+            self.assertEqual(agents.result_images(bad), [])
+        self.assertEqual(len(agents.result_images([{"type": "image", "data": data, "mimeType": "image/png"}] * 9)), agents.PICTURE_LIMIT)
+
     def test_claude_stream_text_tools_and_result(self):
         adapter = ClaudeCode()
         lines = [

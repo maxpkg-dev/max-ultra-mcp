@@ -52,6 +52,7 @@ def _write_json(path, data):
 class ChatStore:
     """Chats live in <folder>/chats/<id>.json; <folder>/index.json lists them for the history without reading every chat."""
     ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+    PICTURE_PATTERN = re.compile(r"^shot-[0-9]{8}-[0-9]{6}-[0-9]+\.(png|jpg|webp)$")
 
     def __init__(self, folder, limit=CHAT_LIMIT):
         self.folder = Path(folder)
@@ -60,6 +61,41 @@ class ChatStore:
     @property
     def chats_folder(self):
         return self.folder / "chats"
+
+    @property
+    def pictures_folder(self):
+        """Pictures the agent's tools returned; a chat's own pictures go away with the chat."""
+        return self.folder / "pictures"
+
+    def save_picture(self, data, suffix):
+        """Keep one returned picture and give its path."""
+        self.pictures_folder.mkdir(parents=True, exist_ok=True)
+        stamp, number = time.strftime("%Y%m%d-%H%M%S"), 1
+        while (self.pictures_folder / "shot-{}-{}{}".format(stamp, number, suffix)).exists():
+            number += 1
+        path = self.pictures_folder / "shot-{}-{}{}".format(stamp, number, suffix)
+        path.write_bytes(data)
+        return path
+
+    def picture_path(self, name):
+        """The path of a saved picture name, or None for anything that is not one of ours."""
+        path = self.pictures_folder / str(name) if self.PICTURE_PATTERN.match(str(name)) else None
+        return path if path is not None and path.is_file() else None
+
+    def remove_chat(self, identifier):
+        """Delete a chat file and the pictures it names."""
+        chat = self.load(identifier)
+        self.chat_path(identifier).unlink()
+        for entry in (chat or {}).get("messages") or []:
+            for part in (entry.get("parts") or []) if isinstance(entry, dict) else []:
+                for step in (part.get("steps") or []) if isinstance(part, dict) else []:
+                    for name in step[4] if isinstance(step, list) and len(step) > 4 and isinstance(step[4], list) else []:
+                        path = self.picture_path(name)
+                        try:
+                            if path is not None:
+                                path.unlink()
+                        except OSError:
+                            pass
 
     @property
     def index_path(self):
@@ -135,7 +171,7 @@ class ChatStore:
         chats.insert(0, self.summary(chat))
         for old in chats[self.limit:]:
             try:
-                self.chat_path(old["id"]).unlink()
+                self.remove_chat(old["id"])
             except (OSError, ValueError):
                 pass
         _write_json(self.index_path, {"version": 1, "chats": chats[:self.limit]})
@@ -144,7 +180,7 @@ class ChatStore:
     def delete(self, identifier):
         """Remove one chat from the panel history. The agent's own session files are never touched."""
         try:
-            self.chat_path(identifier).unlink()
+            self.remove_chat(identifier)
         except FileNotFoundError:
             pass
         _write_json(self.index_path, {"version": 1, "chats": [entry for entry in self.entries() if entry.get("id") != identifier]})
@@ -155,8 +191,8 @@ class ChatStore:
                 self.chat_path(entry["id"]).unlink()
             except (OSError, ValueError):
                 pass
-        if self.chats_folder.is_dir():
-            for path in self.chats_folder.glob("*.json"):
+        for folder, pattern in ((self.chats_folder, "*.json"), (self.pictures_folder, "shot-*")):
+            for path in folder.glob(pattern) if folder.is_dir() else ():
                 try:
                     path.unlink()
                 except OSError:
