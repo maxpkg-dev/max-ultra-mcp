@@ -58,6 +58,19 @@ TEST_PROMPT = (
 )
 
 
+# How a client's state is colored in the setup messages; a client that is only not installed is no problem, so it stays neutral.
+STATE_KINDS = {"configured": "success", "check_failed": "error", "install_failed": "error", "runtime_check_failed": "error", "runtime_missing": "error",
+               "restart_required": "warning", "not_configured": "warning"}
+
+
+def message_card(kind, body):
+    """A group for text that matters: a tinted block with a bar in the journal's color for its kind, red for an error."""
+    # Two table cells, because Qt rich text draws no border on one side only.
+    return ('<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:8px; margin-bottom:0px"><tr>'
+            '<td width="4" style="background-color:@log_{0}"></td>'
+            '<td style="background-color:@log_{0}_background; padding:7px 10px 7px 10px">{1}</td></tr></table>').format(kind, body)
+
+
 class PassiveBrowser(QtWidgets.QTextBrowser):
     def clear(self):
         self._theme_html = None
@@ -728,18 +741,24 @@ class Onboarding(Window):
             button.setToolTip(title if title != label else "Refresh status for " + label)
             button.setEnabled(not busy and state in ("configured", "desktop_missing", "not_configured", "restart_required", "install_failed"))
         self.mode_button.setEnabled(not busy)
-        blocks = ['<p>{}</p>'.format(html.escape(self.client.integration_message))]
-        for stamp, kind, message in self.client.integration_steps:
-            blocks.append('<div style="color:{}">{} &gt; {}</div>'.format(COLORS.get(kind, COLORS["info"]), stamp, html.escape(message)))
+        steps = self.client.integration_steps
+        # The message is usually also the newest step; it is shown once.
+        blocks = [] if any(message == self.client.integration_message for _, _, message in steps) else ['<p>{}</p>'.format(html.escape(self.client.integration_message))]
+        for stamp, kind, message in steps:
+            line = '<span style="color:{}">{} &gt; {}</span>'.format(COLORS.get(kind, COLORS["info"]), stamp, html.escape(message))
+            blocks.append(message_card(kind, line) if kind in ("warning", "error") else '<div>{}</div>'.format(line))
         parser = self.client.integration_result
         if self.mode == "local":
             if parser is not None and not busy:
                 for identifier, label, _, _ in LOCAL_CLIENTS:
-                    blocks.append('<p style="margin-top:12px; margin-bottom:0"><b>{}:</b> {}</p>'.format(label, html.escape(parser.get(identifier, "detail", fallback=""))))
+                    detail = parser.get(identifier, "detail", fallback="")
+                    if detail:
+                        blocks.append(message_card(STATE_KINDS.get(self.client.client_state(identifier), "info"), '<b>{}:</b> {}'.format(label, html.escape(detail))))
             blocks.append('<div style="font-family:Segoe UI; margin-top:14px">' + LOCAL_GUIDE + '</div>')
         elif parser is not None and not busy:
             for identifier, label, _, _ in CLIENTS:
-                blocks.append('<p style="margin-top:18px; margin-bottom:6px; font-size:14pt; font-weight:700">{}</p><p style="margin-top:0; margin-bottom:0">{}<br>{}</p>'.format(label, html.escape(parser.get(identifier, "detail", fallback="")), html.escape(parser.get(identifier, "desktopinstructions", fallback=""))))
+                lines = [html.escape(parser.get(identifier, key, fallback="")) for key in ("detail", "desktopinstructions")]
+                blocks.append(message_card(STATE_KINDS.get(self.client.client_state(identifier), "info"), '<span style="font-size:14pt; font-weight:700">{}</span><br>{}'.format(label, "<br>".join(line for line in lines if line))))
         content = "".join(blocks)
         if content != getattr(self, "_detail_html", None):
             scrollbar = self.detail.verticalScrollBar()

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "python"))
 from max_ultra.qt import QtWidgets, QtCore, QtGui, Qt, max_parent
 from max_ultra.dialogs import Onboarding, SkillHelpWindow, SettingsWindow
 from max_ultra.skills_window import SkillsWindow, SkillDetailsWindow, MetadataBadge, METADATA_BLOCK, read_skill_document, render_markdown
+from max_ultra import themes
 from max_ultra.widgets import DESTRUCTIVE_STYLE
 from max_ultra.wire import encode
 
@@ -361,6 +362,36 @@ def run():
         client.integration = None
         onboarding.update_status()
         assert not onboarding.elapsed.isVisible()
+        # Text that matters stands in a tinted group: red for errors, amber when something is left to do, green when ready.
+        saved = (client.integration_result, client.integration_message, client.integration_steps, client.client_state, onboarding.mode)
+        states = {"opencode": "check_failed", "t3code": "configured", "openai": "install_failed", "claudeCode": "restart_required", "antigravity": "desktop_missing"}
+        result = configparser.ConfigParser(interpolation=None)
+        for identifier, state in states.items():
+            result[identifier] = {"state": state, "detail": "Synthetic <detail> " + identifier, "desktopinstructions": ""}
+        client.integration_result, client.client_state = result, states.get
+        client.integration_message = "Synthetic failure"
+        client.integration_steps = [("10:00:00", "info", "Synthetic start"), ("10:00:01", "error", "Synthetic failure")]
+
+        def tint(text):
+            cursor = onboarding.detail.document().find(text)
+            assert not cursor.isNull(), text
+            table = cursor.currentTable()
+            return table.cellAt(cursor).format().background().color().name() if table else ""
+
+        def role(kind):
+            return QtGui.QColor(themes.style("@log_" + kind + "_background")).name()
+
+        onboarding.mode = "local"
+        onboarding.update_status()
+        assert onboarding.detail.toPlainText().count("Synthetic failure") == 1, 'The newest step is not repeated above the steps'
+        assert tint("Synthetic start") == "" and tint("Synthetic failure") == role("error")
+        assert tint("<detail> opencode") == role("error") and tint("<detail> t3code") == role("success")
+        assert tint("Get a local model") == "", 'The guide is not part of a group'
+        onboarding.mode = "cloud"
+        onboarding.update_status()
+        assert [tint("<detail> " + identifier) for identifier in ("openai", "claudeCode", "antigravity")] == [role("error"), role("warning"), role("info")]
+        client.integration_result, client.integration_message, client.integration_steps, client.client_state, onboarding.mode = saved
+        onboarding.update_status()
         client.integration = SimpleNamespace(started=200.0)
         with patch("max_ultra.dialogs.time.monotonic", return_value=200.2):
             onboarding.update_status()

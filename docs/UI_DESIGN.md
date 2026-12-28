@@ -130,6 +130,10 @@ View details opens `SkillDetailsWindow`. It is created once and reused: choosing
 
 A community skill that is not installed has no local files, so the window shows its published description instead: one bounded request for `docs/skills/<id>.md` on the catalog site, started through its own helper slot (`page_operation()`), rendered by the same Markdown path. While it loads, `LoadingOverlay` covers only the document area: the recessed theme color at alpha 175/255, a faint circular track and an accent-colored arc advanced 12 degrees by a 40 ms Qt timer. A description read once is kept for the session and shown again without a request; an answer for a skill that is no longer shown is ignored. Relative links open in the browser and only inside the catalog site. When the description cannot be loaded, the document is replaced by one centered sentence and a centered Open Online Page action.
 
+## AI Client Setup messages
+
+The message area of AI Client Setup keeps ordinary steps as plain lines in the journal colors. Text that matters stands in a group (`message_card()` in `dialogs.py`): a block on `log_<kind>_background` with a 4 px bar in `log_<kind>`. A failed step is red and a warning step amber. Each client has one group, colored by its state (`STATE_KINDS`): green when ready, amber when it has to be connected or restarted, red when a check or setup failed, and the information color when it is only not installed. The guide for local models stays outside the groups. The newest step is not repeated above the list.
+
 ## Chat
 
 `python/max_ultra/chat.py` holds the chat page of the main panel; `python/max_ultra/agents.py` runs the agent. A segmented Log and Chat switch with two equal halves (`ModeSwitch`, the action-button height, `recessed_background` with the selected half in `selection_background`) sits in the top row after Refresh. Hide Panel is a small icon button at the end of the scene pills row, away from the close button. They show the journal or the chat in the panel's flexible area and remember the choice in `[panel] mode`. Search and Go to Latest belong to the journal and are hidden in chat.
