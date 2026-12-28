@@ -54,7 +54,7 @@ try {
 
     # Local-model clients are told apart from Codex and Claude Code.
     $openCodeCli = New-Process 600 4 'opencode.exe' $old.AddMinutes(-5)
-    $t3App = New-Process 700 4 'T3 Code.exe' $old.AddMinutes(-5)
+    $t3App = New-Process 700 4 'T3 Code (Beta).exe' $old.AddMinutes(-5)
     $script:syntheticProcesses = @($openCodeCli, (New-Process 601 600 'node.exe' $old $stdio), $t3App, (New-Process 701 700 'node.exe' $new $stdio))
     $script:outdatedStdioHostOwners = $null
     $result = "openai=$(Test-StdioHostRestartRequired 'openai') opencode=$(Test-StdioHostRestartRequired 'opencode') t3code=$(Test-StdioHostRestartRequired 't3code')"
@@ -82,7 +82,7 @@ try {
     $saved = [IO.File]::ReadAllText($stampPath) | ConvertFrom-Json
     $savedUtc = [DateTime]::Parse([string]$saved.seenUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
     Assert-Restart ($savedUtc -ge $beforeFirstCheck.AddSeconds(-1) -and $savedUtc -le [DateTime]::UtcNow.AddSeconds(1)) "A future file time was saved as the install time: $savedUtc"
-    $restarted = New-Process 720 4 'T3 Code.exe' ([DateTime]::Now.AddSeconds(5))
+    $restarted = New-Process 720 4 'T3 Code (Beta).exe' ([DateTime]::Now.AddSeconds(5))
     $script:syntheticProcesses = @($restarted, (New-Process 721 720 'node.exe' ([DateTime]::Now.AddSeconds(6)) $stdio))
     $script:outdatedStdioHostOwners = $null
     Assert-Restart (-not (Test-StdioHostRestartRequired 't3code')) 'A future server.js time kept asking a restarted T3 Code to restart.'

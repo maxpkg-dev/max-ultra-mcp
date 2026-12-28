@@ -67,8 +67,8 @@ function parseDocument(source) {
   return { parsed, root: value() };
 }
 
-// style "env" (Antigravity) passes the profile and port as environment variables; style "args" (T3 Code, whose
-// MCP entries document no environment block) passes them as server arguments.
+// style "env" (Antigravity) passes the profile and port as environment variables; style "args" (T3 Code) passes them
+// as server arguments, in the { enabled, transport } entry that T3 Code itself saves.
 function intendedEntry({ nodePath, serverPath, profile = "archviz", port = 47635, style = "env" }) {
   if (!path.isAbsolute(nodePath || "") || !path.isAbsolute(serverPath || "") ||
       !["core", "archviz", "full"].includes(profile) || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -78,12 +78,30 @@ function intendedEntry({ nodePath, serverPath, profile = "archviz", port = 47635
   if (style === "args") {
     const args = [path.resolve(serverPath), "--stdio", "--profile", profile];
     if (port !== 47635) args.push("--port", String(port));
-    return { command: path.resolve(nodePath), args };
+    return { enabled: true, transport: { type: "stdio", command: path.resolve(nodePath), args, env: [] } };
   }
   if (style !== "env") throw failure("INVALID_OPTIONS", "The settings style is invalid.");
   const env = { MAX_ULTRA_MCP_TOOL_PROFILE: profile };
   if (port !== 47635) env.MAX_ULTRA_MCP_PORT = String(port);
   return { command: path.resolve(nodePath), args: [path.resolve(serverPath), "--stdio"], env };
+}
+
+const isObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+// T3 Code entries keep the command under "transport"; Antigravity ones, and T3 Code ones written by 1.9.1 and earlier, hold it directly.
+function isOwnEntry(entry) {
+  if (!isObject(entry) || entry.serverUrl) return false;
+  const launch = Object.hasOwn(entry, "transport") ? entry.transport : entry;
+  if (!isObject(launch) || (launch !== entry && Object.hasOwn(launch, "type") && launch.type !== "stdio")) return false;
+  return typeof launch.command === "string" && /(?:^|[\\/])node(?:\.exe)?$/i.test(launch.command) && Array.isArray(launch.args) &&
+    typeof launch.args[0] === "string" && /(?:^|[\\/])core[\\/]server\.js$/i.test(launch.args[0]) && launch.args[1] === "--stdio";
+}
+
+// Connect replaces the command and turns the server on; whatever else the user set on a T3 Code entry, such as variables, stays.
+function mergedEntry(existing, expected) {
+  if (!expected.transport || !isObject(existing?.transport)) return expected;
+  const { type, command, args, env } = expected.transport;
+  return { ...existing, enabled: expected.enabled, transport: { ...existing.transport, type, command, args, env: Array.isArray(existing.transport.env) ? existing.transport.env : env } };
 }
 
 function updateText(source, expected) {
@@ -97,17 +115,16 @@ function updateText(source, expected) {
   if (Object.hasOwn(parsed.mcpServers, "max-ultra-mcp")) {
     const existing = parsed.mcpServers["max-ultra-mcp"];
     if (isDeepStrictEqual(existing, expected)) return source;
-    const oldScript = existing?.args?.[0];
-    const oldCommand = existing?.command;
-    if (!existing || existing.serverUrl || typeof oldScript !== "string" || typeof oldCommand !== "string" ||
-        !/(?:^|[\\/])core[\\/]server\.js$/i.test(oldScript) || existing.args?.[1] !== "--stdio" ||
-        !/(?:^|[\\/])node(?:\.exe)?$/i.test(oldCommand)) {
+    if (!isOwnEntry(existing)) {
       throw failure("ENTRY_CONFLICT", "The max-ultra-mcp name belongs to an unrecognized server. Review that entry before installing.");
     }
   }
-  parsed.mcpServers["max-ultra-mcp"] = expected;
+  const entry = mergedEntry(parsed.mcpServers["max-ultra-mcp"], expected);
+  if (isDeepStrictEqual(parsed.mcpServers["max-ultra-mcp"], entry)) return source;
+  parsed.mcpServers["max-ultra-mcp"] = entry;
   const serialized = JSON.stringify(parsed, null, 2) + "\n";
   const verified = parseDocument(serialized).parsed;
+  if (!isDeepStrictEqual(verified.mcpServers["max-ultra-mcp"], entry)) throw failure("VERIFY_FAILED", "Prepared settings could not be verified.");
   const withoutOwnedEntry = document => ({ ...document, mcpServers: Object.fromEntries(Object.entries(document.mcpServers || {}).filter(([key]) => key !== "max-ultra-mcp")) });
   if (!isDeepStrictEqual(withoutOwnedEntry(original), withoutOwnedEntry(verified))) throw failure("VERIFY_FAILED", "Other settings did not survive serialization. Nothing was changed.");
   return serialized;
@@ -150,8 +167,6 @@ function installConfiguration(options, hooks = {}) {
     const updated = updateText(source, expected);
     if (content.trim() && updated === source) return { ok: true, changed: false, backupPath: "", connection: "unverified" };
     intended = Buffer.from((bom ? "\uFEFF" : "") + updated, "utf8");
-    const roundTrip = parseDocument(updated).parsed;
-    if (!isDeepStrictEqual(roundTrip.mcpServers["max-ultra-mcp"], expected)) throw failure("VERIFY_FAILED", "Prepared settings could not be verified.");
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     lockPath = configPath + ".max-ultra.lock";
     lockDescriptor = fs.openSync(lockPath, "wx", 0o600);
@@ -171,7 +186,8 @@ function installConfiguration(options, hooks = {}) {
     committed = true;
     hooks.afterCommit?.();
     const written = readSnapshot(configPath);
-    if (!sameBytes(intended, written) || !isDeepStrictEqual(parseDocument(new TextDecoder().decode(written)).parsed.mcpServers["max-ultra-mcp"], expected)) {
+    // updateText verified the entry in these exact bytes, so equal bytes are enough here.
+    if (!sameBytes(intended, written)) {
       throw failure("VERIFY_FAILED", "Settings changed before verification. The backup remains available.");
     }
     return { ok: true, changed: true, backupPath, connection: "unverified" };

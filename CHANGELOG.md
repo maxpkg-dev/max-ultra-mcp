@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: OpenCode installed with the desktop app from opencode.ai is found in its real folder, `ai.opencode.desktop`, by AI Client Setup and by the chat in the panel. 1.9.1 looked only in folders whose name starts with OpenCode, and the chat did not look for the desktop app at all.
+- Fixed: T3 Code stays connected after it saves its settings in its own format. AI Client Setup reads and writes that format, and uninstall removes the entry. T3 Code (Beta) is recognized too.
+- Fixed: AI Client Setup no longer shows OpenCode as not connected when a freshly started OpenCode reports no servers on its first answer.
+
 ## 1.9.1 - 2026-12-25
 
 - Fixed: T3 Code no longer shows "Restart required" for good. A server started by an agent inside T3 Code now counts as T3 Code's, so quitting and reopening T3 Code clears the message, and the card asks for that instead of a new agent session. "Restart required" also no longer sticks for hours on computers in a time zone west of where the package was built: the install time of a new build is taken from when Max Ultra MCP first sees it, not from the file date stored in the MZP.

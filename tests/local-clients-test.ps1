@@ -49,6 +49,7 @@ try {
         'if "%~2"=="add" goto add',
         'if not "%~2"=="list" exit /b 2',
         'if exist "%~dp0first-list.txt" (del "%~dp0first-list.txt" & exit /b 1)',
+        'if exist "%~dp0cold.txt" (del "%~dp0cold.txt" & echo No MCP servers configured & exit /b 0)',
         'if exist "%~dp0registered.txt" (echo   max-ultra-mcp  connected) else (echo No MCP servers configured)',
         'exit /b 0',
         ':add',
@@ -70,6 +71,11 @@ try {
     Assert-Local ($recorded -match '^mcp add max-ultra-mcp --global -- ') "OpenCode registration command: $recorded"
     Assert-Local ($recorded -match 'core\\server\.js"? --stdio --profile core\s*$') "OpenCode server arguments: $recorded"
 
+    # A cold OpenCode can report no servers once although ours is saved.
+    [IO.File]::WriteAllText((Join-Path $binRoot 'cold.txt'), 'cold')
+    $openCode = Read-Section (Invoke-Helper @('-Action', 'Status')) 'opencode'
+    Assert-Local ($openCode.state -eq 'configured') "A cold OpenCode start was read as not connected: $($openCode.state)"
+
     $settingsPath = Join-Path $profileRoot '.t3\userdata\settings.json'
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $settingsPath))
     [IO.File]::WriteAllText($settingsPath, '{"theme":"dark","mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@latest"]}}}')
@@ -79,10 +85,20 @@ try {
     Assert-Local ($t3Code.state -eq 'configured') "T3 Code after Connect: $($t3Code.state) $($t3Code.detail)"
     $saved = [IO.File]::ReadAllText($settingsPath) | ConvertFrom-Json
     Assert-Local ($saved.theme -eq 'dark' -and $null -ne $saved.mcpServers.playwright) 'T3 Code settings lost other values.'
-    Assert-Local ((@($saved.mcpServers.'max-ultra-mcp'.args) -join ' ') -match '--stdio --profile core$') 'T3 Code entry arguments are wrong.'
+    Assert-Local ((@($saved.mcpServers.'max-ultra-mcp'.transport.args) -join ' ') -match '--stdio --profile core$') 'T3 Code entry arguments are wrong.'
     Assert-Local (@(Get-ChildItem -LiteralPath (Split-Path -Parent $settingsPath) -Filter '*.bak').Count -eq 1) 'T3 Code settings backup is missing.'
 
-    $saved.mcpServers.'max-ultra-mcp' | Add-Member -NotePropertyName enabled -NotePropertyValue $false
+    # The entry of 1.9.1 and earlier, without transport, still counts; another transport does not.
+    $entry = $saved.mcpServers.'max-ultra-mcp'
+    $flat = [ordered]@{ mcpServers = [ordered]@{ 'max-ultra-mcp' = [ordered]@{ command = $entry.transport.command; args = @($entry.transport.args) } } }
+    [IO.File]::WriteAllText($settingsPath, ($flat | ConvertTo-Json -Depth 8))
+    $t3Code = Read-Section (Invoke-Helper @('-Action', 'Status')) 't3code'
+    Assert-Local ($t3Code.state -eq 'configured') "A T3 Code entry without transport was not accepted: $($t3Code.state) $($t3Code.detail)"
+    [IO.File]::WriteAllText($settingsPath, '{"mcpServers":{"max-ultra-mcp":{"enabled":true,"transport":{"type":"http","url":"https://example.invalid/mcp"}}}}')
+    $t3Code = Read-Section (Invoke-Helper @('-Action', 'Status')) 't3code'
+    Assert-Local ($t3Code.state -eq 'not_configured') "Another server under our name counted as ready: $($t3Code.state)"
+
+    $entry.enabled = $false
     [IO.File]::WriteAllText($settingsPath, ($saved | ConvertTo-Json -Depth 8))
     $t3Code = Read-Section (Invoke-Helper @('-Action', 'Status')) 't3code'
     Assert-Local ($t3Code.state -eq 'not_configured' -and $t3Code.detail -match 'turned off') "A turned-off T3 Code server counted as ready: $($t3Code.state)"
@@ -107,9 +123,26 @@ try {
         [void][IO.Directory]::CreateDirectory($desktop)
         [IO.File]::WriteAllText((Join-Path $desktop 'OpenCode.exe'), '')
         Assert-Local ($null -eq (Resolve-OpenCodeCommandPath)) 'The OpenCode desktop program was taken for its CLI.'
+        # The current installer names the folder after the app id; the updater's folder is not an install.
+        $appId = Join-Path $env:LOCALAPPDATA 'Programs\ai.opencode.desktop'
+        $updater = Join-Path $env:LOCALAPPDATA '@opencodedesktop-updater'
+        foreach ($folder in @($appId, $updater)) { [void][IO.Directory]::CreateDirectory($folder) }
+        [IO.File]::WriteAllText((Join-Path $appId 'opencode-desktop.exe'), '')
+        [IO.File]::WriteAllText((Join-Path $updater 'opencode-cli.exe'), '')
+        Assert-Local ($null -eq (Resolve-OpenCodeCommandPath)) "The desktop program or its updater was taken for the CLI: $(Resolve-OpenCodeCommandPath)"
+        $appIdCli = Join-Path $appId 'opencode-cli.exe'
+        [IO.File]::WriteAllText($appIdCli, '')
+        Assert-Local ((Resolve-OpenCodeCommandPath) -eq $appIdCli) "The CLI in ai.opencode.desktop was not found: $(Resolve-OpenCodeCommandPath)"
+        Remove-Item -LiteralPath $appIdCli
         $sidecar = Join-Path $desktop 'opencode-cli.exe'
         [IO.File]::WriteAllText($sidecar, '')
         Assert-Local ((Resolve-OpenCodeCommandPath) -eq $sidecar) "The desktop app CLI was not found: $(Resolve-OpenCodeCommandPath)"
+        # T3 Code that was never opened has no .t3 folder; its program is found under either product name.
+        Assert-Local (-not (Test-T3CodeInstalled $env:USERPROFILE $env:LOCALAPPDATA)) 'T3 Code was found where it is not installed.'
+        $t3Program = Join-Path $env:LOCALAPPDATA 'Programs\t3code\T3 Code (Beta).exe'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $t3Program))
+        [IO.File]::WriteAllText($t3Program, '')
+        Assert-Local (Test-T3CodeInstalled $env:USERPROFILE $env:LOCALAPPDATA) 'T3 Code (Beta) was not found.'
         # A CLI install wins over the desktop sidecar.
         $installed = Join-Path $env:USERPROFILE '.opencode\bin\opencode.exe'
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $installed))

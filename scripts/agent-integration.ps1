@@ -365,7 +365,7 @@ function Get-StdioHostOwner($Process, [hashtable]$ProcessesById) {
         # A parent started after its child is a reused process id, not the real parent.
         if ($parent.CreationDate -and $current.CreationDate -and ([DateTime]$parent.CreationDate) -gt ([DateTime]$current.CreationDate)) { break }
         $name = [IO.Path]::GetFileNameWithoutExtension([string]$parent.Name)
-        if ($name -match '^(?i)t3(\s*code)?($|\s+helper)') { return 't3code' }
+        if ($name -match '^(?i)t3(\s*code)?($|\s+(helper|\())') { return 't3code' }
         if ($owner -ne 'unknown') { $current = $parent; continue }
         if ($name -match '^(?i)(codex|chatgpt)') { $owner = 'openai' }
         elseif ($name -match '^(?i)claude') { $owner = 'claudeCode' }

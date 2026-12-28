@@ -475,6 +475,37 @@ def package_version(name):
     return tuple(int(part) for part in match.group(1).split(".")) if match else ()
 
 
+def opencode_places(home, appdata, local):
+    """Where OpenCode installs. Keep in step with Resolve-OpenCodeCommandPath in scripts/local-clients-integration.ps1."""
+    if home:
+        for parts in ((".opencode", "bin"), (".bun", "bin"), ("scoop", "shims")):
+            yield os.path.join(home, *parts, "opencode.exe")
+    if appdata:
+        yield os.path.join(appdata, "npm", "opencode.cmd")
+        yield os.path.join(appdata, "npm", "opencode.exe")
+    if local:
+        for parts in (("pnpm", "opencode.exe"), ("pnpm", "opencode.cmd"), ("mise", "shims", "opencode.exe"), ("mise", "shims", "opencode.cmd"),
+                      ("Microsoft", "WinGet", "Links", "opencode.exe")):
+            yield os.path.join(local, *parts)
+    # The desktop app carries the CLI as opencode-cli.exe in a folder named after its app id, such as ai.opencode.desktop.
+    # Only that name is taken: OpenCode.exe and opencode-desktop.exe are the program itself and would open a window.
+    for root in (os.path.join(local, "Programs") if local else "", local, os.environ.get("ProgramFiles", "")):
+        try:
+            names = sorted(os.listdir(root)) if root else []
+        except OSError:
+            names = []
+        for name in names:
+            if "opencode" not in name.lower() or re.search("updater|cache|temp", name, re.IGNORECASE):
+                continue
+            top = os.path.join(root, name)
+            for folder, folders, files in os.walk(top):
+                if os.path.relpath(folder, top).count(os.sep) >= 2:
+                    folders[:] = []
+                for file in sorted(files):
+                    if file.lower().startswith("opencode-cli") and file.lower().endswith(".exe"):
+                        yield os.path.join(folder, file)
+
+
 def candidates(adapter):
     """The same places AI Client Setup looks: PATH, the native installers, then npm shims."""
     name = adapter.executable
@@ -504,9 +535,10 @@ def candidates(adapter):
                 builds = []
             for path in builds:
                 yield path
-    if adapter is OpenCode and home:
-        yield os.path.join(home, ".opencode", "bin", "opencode.exe")
-    if appdata:
+    if adapter is OpenCode:
+        for path in opencode_places(home, appdata, local):
+            yield path
+    elif appdata:
         yield os.path.join(appdata, "npm", name + ".cmd")
 
 

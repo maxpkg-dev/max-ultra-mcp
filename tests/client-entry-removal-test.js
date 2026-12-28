@@ -26,7 +26,11 @@ const listFiles = folder => fs.readdirSync(folder, { recursive: true }).map(Stri
 
 // Each case is the settings text before the removal and the exact text expected after it.
 const owned = `{ "command": ${text(nodePath)}, "args": [${text(serverPath)}, "--stdio"], "env": { "MAX_ULTRA_MCP_TOOL_PROFILE": "archviz" } }`;
+const t3Owned = `{ "enabled": true, "transport": { "type": "stdio", "command": ${text(nodePath)}, "args": [${text(serverPath)}, "--stdio", "--profile", "core"], "env": [] } }`;
 const cases = [
+  ["an entry T3 Code saved under transport",
+    `{"mcpServers":{"playwright":{"enabled":true,"transport":{"type":"stdio","command":"npx"}},"max-ultra-mcp":${t3Owned}}}`,
+    `{"mcpServers":{"playwright":{"enabled":true,"transport":{"type":"stdio","command":"npx"}}}}`],
   ["a middle entry on its own lines",
     `{\n  "theme": "dark",\n  "mcpServers": {\n    "first": { "command": "other", "note": "a \\"}\\" , tricky" },\n    "max-ultra-mcp": {\n      "command": ${text(nodePath)},\n      "args": [${text(serverPath)}, "--stdio"]\n    },\n    "last": { "serverUrl": "https://example.invalid/mcp" }\n  },\n  "large": 900719925474099312345\n}\n`,
     `{\n  "theme": "dark",\n  "mcpServers": {\n    "first": { "command": "other", "note": "a \\"}\\" , tricky" },\n    "last": { "serverUrl": "https://example.invalid/mcp" }\n  },\n  "large": 900719925474099312345\n}\n`],
@@ -69,7 +73,8 @@ try {
     assert.equal(removeFromText(respelled, serverPath, standard).text, `{"mcpServers":{}}`);
   }
   // The same name that starts another copy, a remote server, or nothing recognizable is not ours.
-  for (const entry of [`{ "command": "node", "args": [${text(otherServerPath)}, "--stdio"] }`, `{ "serverUrl": "https://example.invalid/mcp" }`,
+  for (const entry of [`{ "enabled": true, "transport": { "type": "stdio", "command": "node", "args": [${text(otherServerPath)}, "--stdio"], "env": [] } }`,
+    `{ "enabled": true, "transport": { "type": "http", "url": "https://example.invalid/mcp" } }`, `{ "command": "node", "args": [${text(otherServerPath)}, "--stdio"] }`, `{ "serverUrl": "https://example.invalid/mcp" }`,
     `{ "command": "node", "args": ["core/server.js", "--stdio"] }`, `"text"`, `[${text(serverPath)}]`]) {
     const foreign = `{"mcpServers":{"max-ultra-mcp":${entry},"other":{"command":"keep"}}}`;
     assert.deepEqual(removeFromText(foreign, serverPath, standard), { text: foreign, removed: 0, foreign: true });
@@ -103,8 +108,8 @@ try {
   assert.deepEqual(listFiles(path.dirname(single)), ["settings.json"]);
 
   // The three clients in a stand-in user profile, through the command the uninstall script runs.
-  const antigravity = write(path.join(profile, ".gemini", "config", "mcp_config.json"), cases[1][1]);
-  const t3Code = write(path.join(profile, ".t3", "userdata", "settings.json"), cases[3][1]);
+  const antigravity = write(path.join(profile, ".gemini", "config", "mcp_config.json"), cases[2][1]);
+  const t3Code = write(path.join(profile, ".t3", "userdata", "settings.json"), cases[0][1]);
   const openCodeHome = write(path.join(configHome, "opencode", "opencode.jsonc"), openCodeCases[0][1]);
   const openCodeProfile = write(path.join(profile, ".config", "opencode", "opencode.json"), openCodeCases[1][1]);
   const unrelated = write(path.join(profile, ".config", "opencode", "notes.json"), cases[0][1]);
@@ -112,8 +117,8 @@ try {
     "--package-root", packageRoot, "--user-profile", profile, "--config-home", configHome], { encoding: "utf8" }));
   assert.deepEqual(reported.map(outcome => outcome.client + ":" + outcome.status), ["antigravity:removed", "t3code:removed",
     "opencode:missing", "opencode:removed", "opencode:missing", "opencode:removed", "opencode:missing", "opencode:missing"]);
-  assert.equal(fs.readFileSync(antigravity, "utf8"), cases[1][2]);
-  assert.equal(fs.readFileSync(t3Code, "utf8"), cases[3][2]);
+  assert.equal(fs.readFileSync(antigravity, "utf8"), cases[2][2]);
+  assert.equal(fs.readFileSync(t3Code, "utf8"), cases[0][2]);
   assert.equal(fs.readFileSync(openCodeHome, "utf8"), openCodeCases[0][2]);
   assert.equal(fs.readFileSync(openCodeProfile, "utf8"), openCodeCases[1][2]);
   assert.equal(fs.readFileSync(unrelated, "utf8"), cases[0][1]);

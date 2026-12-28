@@ -108,11 +108,13 @@ function comparablePath(value) {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-// The entry is this package's own only when it starts the server file of this exact installation.
+// The entry is this package's own only when it starts the server file of this exact installation. T3 Code keeps the
+// command one level deeper, under "transport".
 function startsServer(entry, serverPath) {
   if (entry.kind !== "object") return false;
   const wanted = comparablePath(serverPath);
   for (const member of entry.members) {
+    if (member.key === "transport" && startsServer(member.value, serverPath)) return true;
     if (member.key !== "args" && member.key !== "command") continue;
     const values = member.value.kind === "array" ? member.value.members.map(item => item.value) : [member.value];
     for (const value of values) {

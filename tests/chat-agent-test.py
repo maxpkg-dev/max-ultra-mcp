@@ -272,6 +272,41 @@ class RunTests(unittest.TestCase):
         self.assertTrue(events[-1].get("stopped"))
         self.assertIsNotNone(run.process.poll())
 
+    def test_opencode_is_found_where_it_installs(self):
+        root = os.path.join(self.folder.name, "Locate User")
+        local, appdata, programs = os.path.join(root, "Local"), os.path.join(root, "Roaming"), os.path.join(root, "Program Files")
+
+        def put(*parts):
+            path = os.path.join(*parts)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").close()
+            return path
+
+        environment = {"USERPROFILE": root, "LOCALAPPDATA": local, "APPDATA": appdata, "ProgramFiles": programs, "PATH": ""}
+        saved = {key: os.environ.get(key) for key in environment}
+        which, agents.shutil.which = agents.shutil.which, lambda name: None
+        os.environ.update(environment)
+        try:
+            self.assertIsNone(agents.find_executable(OpenCode))
+            # Neither the desktop program nor its updater is the command-line OpenCode.
+            put(local, "Programs", "ai.opencode.desktop", "opencode-desktop.exe")
+            put(local, "Programs", "ai.opencode.desktop", "OpenCode.exe")
+            put(local, "@opencodedesktop-updater", "opencode-cli.exe")
+            self.assertIsNone(agents.find_executable(OpenCode))
+            system_wide = put(programs, "OpenCode", "resources", "opencode-cli.exe")
+            self.assertEqual(agents.find_executable(OpenCode), system_wide)
+            sidecar = put(local, "Programs", "ai.opencode.desktop", "opencode-cli.exe")
+            self.assertEqual(agents.find_executable(OpenCode), sidecar)
+            installed = put(appdata, "npm", "opencode.cmd")
+            self.assertEqual(agents.find_executable(OpenCode), installed)
+        finally:
+            agents.shutil.which = which
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
     def test_unsafe_shim_arguments_are_refused(self):
         with self.assertRaises(ValueError):
             AgentRun(ClaudeCode(), "claude.cmd", "hi", "", 'say "hi" & exit', self.folder.name, launcher=lambda *args: None)

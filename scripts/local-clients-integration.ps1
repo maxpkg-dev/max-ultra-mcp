@@ -25,7 +25,8 @@ $openCodeInstructions = 'Install OpenCode from opencode.ai, then refresh status 
 
 function Resolve-OpenCodeCommandPath {
     # OpenCode installs in many ways, and 3ds Max keeps the PATH it started with, so the usual install places are checked too.
-    # The desktop app from opencode.ai/download carries the CLI as a sidecar (opencode-cli.exe) next to its own program.
+    # The desktop app from opencode.ai/download carries the CLI as a sidecar (opencode-cli.exe) next to its own program, in a folder
+    # named after its app id: %LOCALAPPDATA%\Programs\ai.opencode.desktop. Keep the places in step with opencode_places in python\max_ultra\agents.py.
     $found = Resolve-ClientCommandPath 'opencode' 'opencode'
     if ($found) { return $found }
     $candidates = New-Object System.Collections.Generic.List[string]
@@ -35,9 +36,9 @@ function Resolve-OpenCodeCommandPath {
         foreach ($relative in @('pnpm\opencode.exe', 'pnpm\opencode.cmd', 'mise\shims\opencode.exe', 'mise\shims\opencode.cmd', 'Microsoft\WinGet\Links\opencode.exe')) { $candidates.Add((Join-Path $env:LOCALAPPDATA $relative)) }
     }
     foreach ($candidate in $candidates) { if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate } }
-    $desktopRoots = @($env:LOCALAPPDATA, $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs' }), $env:ProgramFiles) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
+    $desktopRoots = @($(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs' }), $env:LOCALAPPDATA, $env:ProgramFiles) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
     foreach ($root in $desktopRoots) {
-        foreach ($folder in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(?i)opencode' })) {
+        foreach ($folder in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)opencode' -and $_.Name -notmatch '(?i)updater|cache|temp' } | Sort-Object Name)) {
             # Only the sidecar name is taken: the desktop program itself may also be named OpenCode.exe and would open a window.
             $sidecar = Get-ChildItem -LiteralPath $folder.FullName -Filter 'opencode-cli*.exe' -File -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($sidecar) { return $sidecar.FullName }
@@ -56,6 +57,12 @@ function Get-OpenCodeStatus([DateTime]$DeadlineUtc, [int]$TimeoutMilliseconds = 
         $status = New-LocalClientStatus 'check_failed' 'OpenCode did not list its MCP servers. Run "opencode mcp list" in a terminal, then refresh status.' $openCodeInstallUrl $openCodeInstructions
         $status.commandPath = $commandPath
         return $status
+    }
+    if ([string]$listProbe.Output -match '(?i)no mcp servers') {
+        # The first "mcp list" of a cold OpenCode can answer before it has read its settings; the next one lists the servers.
+        Start-Sleep -Milliseconds 700
+        $secondProbe = Invoke-ExternalCommand $commandPath @('mcp', 'list') $DeadlineUtc $TimeoutMilliseconds
+        if (-not $secondProbe.TimedOut -and -not $secondProbe.InvocationFailed -and $secondProbe.ExitCode -eq 0) { $listProbe = $secondProbe }
     }
     $line = @([string]$listProbe.Output -split "`r?`n" | Where-Object { $_ -match '(?i)(^|[\s\u2713\u2717*-])max-ultra-mcp(\s|$)' } | Select-Object -First 1)
     if ($line.Count -eq 0) {
@@ -107,8 +114,10 @@ function Test-T3CodeInstalled([string]$UserProfilePath = $env:USERPROFILE, [stri
     if (Resolve-ClientCommandPath 't3code' 't3') { return $true }
     if ($UserProfilePath -and (Test-Path -LiteralPath (Join-Path $UserProfilePath '.t3') -PathType Container)) { return $true }
     if ($LocalAppDataPath) {
-        foreach ($candidate in @('Programs\T3 Code\T3 Code.exe', 'Programs\t3code\T3 Code.exe')) {
-            if (Test-Path -LiteralPath (Join-Path $LocalAppDataPath $candidate) -PathType Leaf) { return $true }
+        foreach ($folder in @('T3 Code', 'T3 Code (Beta)', 't3code')) {
+            foreach ($program in @('T3 Code.exe', 'T3 Code (Beta).exe')) {
+                if (Test-Path -LiteralPath (Join-Path $LocalAppDataPath (Join-Path 'Programs' (Join-Path $folder $program))) -PathType Leaf) { return $true }
+            }
         }
     }
     return $false
@@ -133,8 +142,12 @@ function Get-T3CodeStatus([string]$NodePath, [string]$UserProfilePath = $env:USE
         if ($null -eq $entry) { return $status }
         $status.detail = 'Saved settings need updating. Click the T3 Code card to connect it again.'
         if ((Get-AntigravityProperty $entry 'enabled' $true) -eq $false) { $status.detail = 'The server is turned off in T3 Code Settings > Tools. Turn it on and refresh.'; return $status }
-        $command = [string](Get-AntigravityProperty $entry 'command' '')
-        $actual = @(Get-AntigravityProperty $entry 'args' @() | ForEach-Object { [string]$_ })
+        # T3 Code keeps the command under "transport"; Max Ultra MCP 1.9.1 and earlier wrote it directly in the entry.
+        $launch = Get-AntigravityProperty $entry 'transport'
+        if ($null -eq $launch) { $launch = $entry }
+        elseif ([string](Get-AntigravityProperty $launch 'type' 'stdio') -cne 'stdio') { return $status }
+        $command = [string](Get-AntigravityProperty $launch 'command' '')
+        $actual = @(Get-AntigravityProperty $launch 'args' @() | ForEach-Object { [string]$_ })
         $expected = Get-LocalServerArguments $serverPath $Port
         if (-not $NodePath -or -not [IO.Path]::IsPathRooted($command) -or [IO.Path]::GetFullPath($command) -ine [IO.Path]::GetFullPath($NodePath)) { return $status }
         if ($actual.Count -ne $expected.Count -or [IO.Path]::GetFullPath($actual[0]) -ine $expected[0]) { return $status }

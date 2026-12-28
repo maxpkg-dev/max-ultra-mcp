@@ -79,9 +79,10 @@ try {
   assert.equal(fs.readFileSync(configPath + ".max-ultra.lock", "utf8"), "busy");
   fs.unlinkSync(configPath + ".max-ultra.lock");
   assert.equal(fs.readdirSync(path.dirname(configPath)).filter(name => name.endsWith(".tmp") || name.endsWith(".lock")).length, 0);
-  // T3 Code entries carry no environment block, so the profile and port travel as server arguments.
-  assert.deepEqual(intendedEntry({ ...options, profile: "core", style: "args" }), { command: path.resolve(nodePath), args: [path.resolve(serverPath), "--stdio", "--profile", "core"] });
-  assert.deepEqual(intendedEntry({ ...options, profile: "core", port: 47700, style: "args" }).args.slice(2), ["--profile", "core", "--port", "47700"]);
+  // T3 Code entries use its own transport shape, and the profile and port travel as server arguments.
+  const t3Entry = intendedEntry({ ...options, profile: "core", style: "args" });
+  assert.deepEqual(t3Entry, { enabled: true, transport: { type: "stdio", command: path.resolve(nodePath), args: [path.resolve(serverPath), "--stdio", "--profile", "core"], env: [] } });
+  assert.deepEqual(intendedEntry({ ...options, profile: "core", port: 47700, style: "args" }).transport.args.slice(2), ["--profile", "core", "--port", "47700"]);
   assert.throws(() => intendedEntry({ ...options, style: "yaml" }), { code: "INVALID_OPTIONS" });
   const t3Path = path.join(root, "Example User", ".t3", "userdata", "settings.json");
   fs.mkdirSync(path.dirname(t3Path), { recursive: true });
@@ -90,8 +91,28 @@ try {
   assert.equal(outcome.ok, true);
   const t3Saved = JSON.parse(fs.readFileSync(t3Path, "utf8"));
   assert.deepEqual(t3Saved.mcpServers.playwright, { command: "npx", args: ["@playwright/mcp@latest"] });
-  assert.equal(t3Saved.mcpServers["max-ultra-mcp"].env, undefined);
-  assert.deepEqual(t3Saved.mcpServers["max-ultra-mcp"].args.slice(1), ["--stdio", "--profile", "core"]);
+  assert.deepEqual(t3Saved.mcpServers["max-ultra-mcp"], t3Entry);
+  const t3Options = { ...options, configPath: t3Path, profile: "core", style: "args" };
+  const connectT3 = entry => {
+    fs.writeFileSync(t3Path, JSON.stringify({ mcpServers: { "max-ultra-mcp": entry } }));
+    const result = installConfiguration(t3Options);
+    return { result, entry: JSON.parse(fs.readFileSync(t3Path, "utf8")).mcpServers["max-ultra-mcp"] };
+  };
+  assert.equal(connectT3(t3Entry).result.changed, false);
+  // The flat entry of 1.9.1 and earlier becomes the T3 Code shape.
+  assert.deepEqual(connectT3({ command: t3Entry.transport.command, args: t3Entry.transport.args }).entry, t3Entry);
+  // An older copy is updated in place; variables the user added stay and the server is turned on.
+  const variables = [{ name: "EXAMPLE", value: "synthetic", sensitive: false }];
+  const older = connectT3({ enabled: false, transport: { type: "stdio", command: "C:\\Old\\node.exe", args: ["C:\\Old\\core\\server.js", "--stdio"], env: variables } });
+  assert.equal(older.result.ok, true);
+  assert.deepEqual(older.entry, { enabled: true, transport: { ...t3Entry.transport, env: variables } });
+  // The same name on another server is never overwritten, in either shape.
+  for (const foreign of [{ enabled: true, transport: { type: "http", url: "https://example.invalid/mcp" } }, { enabled: true, transport: { type: "stdio", command: "npx", args: ["other"], env: [] } },
+    { command: "npx", args: ["other"] }, { enabled: true, transport: "text" }]) {
+    const refused = connectT3(foreign);
+    assert.equal(refused.result.error.code, "ENTRY_CONFLICT");
+    assert.deepEqual(refused.entry, foreign);
+  }
   console.log("Antigravity atomic setup passed: preservation, backups, idempotency, conflicts, concurrency, recovery and BOM.");
 } finally {
   assert(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep));
