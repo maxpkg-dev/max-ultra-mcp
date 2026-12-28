@@ -940,6 +940,10 @@ class AssistantMessage(QtWidgets.QWidget):
         self.stats_layout = FlowLayout(self.stats, 4)
         # Copy sits first in the row under a finished reply: the whole answer as its Markdown, nothing else.
         self.copy_button = message_copy_button(root, "Copy Answer", self.plain_text)
+        # In this row a hidden Copy takes no room, so Retry under a reply without text starts at the left edge.
+        policy = self.copy_button.sizePolicy()
+        policy.setRetainSizeWhenHidden(False)
+        self.copy_button.setSizePolicy(policy)
         self.stats_layout.addWidget(self.copy_button)
         self.copy_button.hide()
         # Retry sends the message that led to a failed or stopped reply again; the chat decides when it may.
@@ -1449,6 +1453,9 @@ class FlowLayout(QtWidgets.QLayout):
     def arrange(self, rect, apply):
         x, y, line = rect.x(), rect.y(), 0
         for item in self.items:
+            if item.isEmpty():
+                # A hidden widget that keeps no size takes no place in the row.
+                continue
             hint = item.sizeHint()
             width = min(hint.width(), rect.width()) if rect.width() > 0 else hint.width()
             if x > rect.x() and x + width > rect.right() + 1:
