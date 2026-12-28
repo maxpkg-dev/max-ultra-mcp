@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
-from max_ultra.qt import QtWidgets, QtCore, QtGui
+from max_ultra.qt import QtWidgets, QtCore, QtGui, Qt
 from max_ultra import themes
 from max_ultra import chat
 from max_ultra.chat import split_markdown, tokenize, MarkdownSegment, CodeSegment, ToolSteps, UserMessage
@@ -141,7 +141,7 @@ def run():
         assert panel.mode == "chat" and panel.chat.isVisible() and not panel.log.isVisible()
         assert saved["panel"]["mode"] == "chat"
         view = panel.chat
-        # The message box lives inside the chat field and grows with its lines, up to six.
+        # The message box lives inside the chat field and grows with its lines, up to twelve in a tall panel.
         assert view.field.isAncestorOf(view.input)
         view.input.setPlainText("one")
         application.processEvents()
@@ -151,7 +151,16 @@ def run():
         assert view.input.height() > single
         view.input.setPlainText("\n".join(str(index) for index in range(20)))
         application.processEvents()
-        assert view.input.height() <= single * 7
+        spacing = view.input.fontMetrics().lineSpacing()
+        lines_shown = lambda: (view.input.height() - 2 - 2 * view.input.document().documentMargin()) / spacing
+        assert view.input.height() <= single * 13
+        size = panel.size()
+        for height, least, most in ((1500, 11.9, 12.1), (400, 1, 6.1)):
+            panel.resize(size.width(), height)
+            pump(application, view, 3)
+            assert least <= lines_shown() <= most, (height, view.field.height(), lines_shown())
+        panel.resize(size)
+        pump(application, view, 3)
         # A missing client is a clear error in the conversation, and no process starts.
         chat.find_executable = lambda adapter: None
         view.input.setPlainText("Hello")
@@ -566,7 +575,8 @@ def run():
         assert ScriptedRun.started[count][1] == saved_session and view.store.entries()[0]["id"] == first_id
         popup.show_for(view.history_button)
         popup.search.setText("chair")
-        assert [row.entry["id"] for row in popup.rows] == [second_id]
+        by_title = [row.entry["id"] for row in popup.rows if "snippet" not in row.entry]
+        assert by_title == [second_id] and all("chair" in row.entry["snippet"].lower() for row in popup.rows if row.entry["id"] != second_id), [row.entry for row in popup.rows]
         popup.search.setText("nothing like this")
         assert not popup.rows and popup.empty.isVisible() and "match" in popup.empty.text()
         popup.hide()
@@ -589,7 +599,7 @@ def run():
         popup.show_for(view.history_button)
         row = [row for row in popup.rows if row.entry["id"] == second_id][0]
         popup.ask_delete(row.entry)
-        assert popup.confirm.isVisible() and "keep their own sessions" in popup.confirm_text.text() and "Make a chair" in popup.confirm_text.text()
+        assert popup.confirm.isVisible() and "Recycle Bin" in popup.confirm_text.text() and "keep their own sessions" in popup.confirm_text.text() and "Make a chair" in popup.confirm_text.text()
         popup.keep_button.click()
         assert not popup.confirm.isVisible() and len(view.store.entries()) == 3
         popup.ask_delete(row.entry)
@@ -633,7 +643,7 @@ def run():
             assert view.send_button.text() == "Queue"
             view.input.submitted.emit()
         assert view.queue.items == ["Second task", "Third task", "Fourth task"] and view.queue.isVisible() and view.busy()
-        view.queue.rows[1].findChild(QtWidgets.QToolButton).click()
+        view.queue.rows[1].remove_button.click()
         assert view.queue.items == ["Second task", "Fourth task"]
         pump(application, view, 3)
         assert ScriptedRun.started[-1][0] == "Second task" and view.queue.items == ["Fourth task"] and view.busy()
@@ -645,6 +655,152 @@ def run():
         pump(application, view)
         assert ScriptedRun.started[-1][0] == "Fourth task" and not view.queue.items and not view.queue.isVisible()
         view.new_chat()
+        # Edit takes a queued message back into the box with its files; Send Now stops the reply, sends that one next and the rest follows.
+        note = folder / "queued-note.txt"
+        note.write_text("size 40", encoding="utf-8")
+        started = len(ScriptedRun.started)
+        for text in ("Long task", "Alpha", "Beta", "Gamma"):
+            view.input.setPlainText(text)
+            if text == "Beta":
+                view.attachments.add(note)
+            view.send_or_stop()
+        assert view.queue.items == ["Alpha", "Beta", "Gamma"] and view.busy()
+        application.processEvents()
+        for row in view.queue.rows:
+            buttons = [row.send_button, row.edit_button, row.remove_button]
+            sizes = [(button.size(), button.geometry(), row.rect()) for button in buttons]
+            assert all(button.width() == button.height() and row.rect().contains(button.geometry()) for button in buttons), sizes
+        view.queue.rows[1].edit_button.click()
+        assert view.queue.items == ["Alpha", "Gamma"] and view.input.toPlainText() == "Beta" and view.attachments.files == [note] and view.busy()
+        view.input.clear()
+        view.attachments.take()
+        view.queue.rows[1].send_button.click()
+        assert view.queue.items == ["Gamma", "Alpha"] and view.run.stopped
+        pump(application, view, 1)
+        assert ScriptedRun.started[-1][0] == "Gamma" and view.queue.items == ["Alpha"] and view.busy()
+        pump(application, view)
+        assert [entry[0] for entry in ScriptedRun.started[started:]] == ["Long task", "Gamma", "Alpha"] and not view.queue.items and not view.busy()
+        # The time runs beside Thinking, and Esc in the box stops the agent even with text in it.
+        view.input.setPlainText("Another task")
+        view.send_or_stop()
+        running = view.messages[-1]
+        assert running.clock_label.text() == ""
+        running.started -= 75
+        view.tick()
+        assert running.clock_label.text() == "1 min 15 s" and not running.status.isHidden(), running.clock_label.text()
+        view.input.setPlainText("A thought for later")
+        press = lambda key, modifiers=Qt.NoModifier: application.sendEvent(view.input, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, key, modifiers))
+        press(Qt.Key_Escape)
+        assert view.run.stopped and view.input.toPlainText() == "A thought for later" and not view.queue.items
+        pump(application, view, 3)
+        assert not view.busy() and running.status.isHidden()
+        press(Qt.Key_Escape)
+        assert panel.isVisible() and view.input.toPlainText() == "A thought for later", "Esc without a running agent changes nothing"
+        # Up brings back sent messages in an empty box only, Down goes the other way, typed text is never replaced.
+        press(Qt.Key_Up)
+        assert view.input.toPlainText() == "A thought for later"
+        view.input.clear()
+        seen = []
+        for key in (Qt.Key_Up, Qt.Key_Up, Qt.Key_Up, Qt.Key_Down, Qt.Key_Down, Qt.Key_Down):
+            press(key)
+            seen.append(view.input.toPlainText())
+        assert seen == ["Another task", "Alpha", "Gamma", "Alpha", "Another task", ""], seen
+        press(Qt.Key_Up)
+        view.input.insertPlainText(" again")
+        press(Qt.Key_Up)
+        assert view.input.toPlainText() == "Another task again"
+        view.input.clear()
+        # Text copied from Excel or Word arrives with a picture of itself and is pasted as text; a picture copied in a browser stays a picture.
+        cells = QtCore.QMimeData()
+        cells.setText("Wall\t120\nDoor\t90")
+        cells.setImageData(QtGui.QImage(8, 8, QtGui.QImage.Format_RGB32))
+        view.input.insertFromMimeData(cells)
+        assert view.input.toPlainText() == "Wall\t120\nDoor\t90" and not view.attachments.files
+        view.input.clear()
+        web = QtCore.QMimeData()
+        web.setText("https://example.com/chair.png")
+        web.setImageData(QtGui.QImage(8, 8, QtGui.QImage.Format_RGB32))
+        view.input.insertFromMimeData(web)
+        assert view.input.toPlainText() == "" and len(view.attachments.files) == 1
+        view.attachments.take()
+        view.new_chat()
+        # The chat keeps a copy of an attached file, the agent gets the original; the copy stands in once the original is gone.
+        drawing = folder / "sofa.png"
+        QtGui.QImage(40, 20, QtGui.QImage.Format_RGB32).save(str(drawing), "PNG")
+        view.attachments.add(drawing)
+        view.input.setPlainText("Model a green velvet sofa")
+        view.send_or_stop()
+        pump(application, view)
+        sent = view.messages[0]
+        copy = sent.copies[0]
+        assert str(drawing) in ScriptedRun.started[-1][0] and copy.name not in ScriptedRun.started[-1][0]
+        assert copy.parent == folder / "chat" / "attachments" and copy.read_bytes() == drawing.read_bytes() and sent.previews[0].path == copy
+        view.edit_message(sent)
+        view.send_or_stop()
+        pump(application, view)
+        assert view.messages[2].copies == [copy], "The same file is copied once"
+        pasted_picture = QtCore.QMimeData()
+        pasted_picture.setImageData(QtGui.QImage(8, 8, QtGui.QImage.Format_RGB32))
+        view.input.insertFromMimeData(pasted_picture)
+        pasted_only = view.attachments.files[0]
+        view.send_or_stop()
+        pump(application, view)
+        sofa_chat = view.chat_id
+        view.new_chat()
+        drawing.unlink()
+        view.open_chat(sofa_chat)
+        assert view.messages[0].previews[0].valid() and view.messages[0].available_files() == [copy] and "sofa.png" in view.messages[0].label.text()
+        # Rename: in place, kept by later replies and by reopening; an empty name brings the first message back.
+        view.show_history()
+        popup = view.history_popup
+        application.processEvents()
+        row = [row for row in popup.rows if row.entry["id"] == sofa_chat][0]
+        height, updated = row.height(), row.entry["updated"]
+        application.sendEvent(row, QtGui.QEnterEvent(QtCore.QPointF(5, 5), QtCore.QPointF(5, 5), QtCore.QPointF(5, 5)))
+        assert row.rename.isVisible() and row.delete.isVisible() and row.rename.geometry().right() < row.delete.geometry().left() + 1
+        row.rename.click()
+        application.processEvents()
+        assert row.editor.isVisible() and row.editor.text() == "Model a green velvet sofa" and row.height() == height and row.rect().contains(row.editor.geometry())
+        assert row.editor.height() >= row.editor.fontMetrics().height() + 2 and row.editor.geometry().bottom() <= row.meta.geometry().top(), (row.editor.geometry(), row.meta.geometry())
+        row.editor.setText("Client  sofa")
+        application.sendEvent(row.editor, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
+        application.processEvents()
+        entry = [entry for entry in view.store.entries() if entry["id"] == sofa_chat][0]
+        assert entry["title"] == "Client sofa" and entry["updated"] == updated and popup.isVisible() and view.chat_id == sofa_chat
+        row = [row for row in popup.rows if row.entry["id"] == sofa_chat][0]
+        row.start_rename()
+        row.editor.setText("Not this")
+        application.sendEvent(row.editor, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        application.processEvents()
+        assert popup.isVisible() and "Client sofa" in [row.entry["title"] for row in popup.rows]
+        # Search looks into the messages too and shows the place it found.
+        popup.search.setText("velvet")
+        assert [row.entry["id"] for row in popup.rows] == [sofa_chat] and "velvet" in popup.rows[0].entry["snippet"] and "velvet" in popup.rows[0].meta.text()
+        application.processEvents()
+        clear = popup.search.findChild(QtWidgets.QToolButton)
+        assert abs(clear.geometry().center().y() - popup.search.rect().center().y()) <= 1 and popup.search.rect().contains(clear.geometry()), (clear.geometry(), popup.search.rect())
+        popup.search.setText("client velvet")
+        assert [row.entry["id"] for row in popup.rows] == [sofa_chat]
+        popup.search.setText("client")
+        assert [row.entry["id"] for row in popup.rows] == [sofa_chat] and "snippet" not in popup.rows[0].entry
+        popup.hide()
+        view.input.setPlainText("And a table")
+        view.send_or_stop()
+        pump(application, view)
+        view.new_chat()
+        view.open_chat(sofa_chat)
+        assert view.chat_name == "Client sofa" and view.store.entries()[0]["title"] == "Client sofa"
+        view.rename_chat(sofa_chat, "")
+        assert view.chat_name == "" and view.store.entries()[0]["title"] == "Model a green velvet sofa"
+        # Deleting the chat deletes its copies and moves what was pasted to the Recycle Bin; a file another chat uses stays.
+        recycled = []
+        view.store.recycle = lambda path: recycled.append(path.name) or path.unlink()
+        other = view.store.save({"client": "claudeCode", "messages": [{"role": "user", "text": "Shared", "files": [str(pasted_only)]}]})
+        view.store.delete(sofa_chat)
+        assert not copy.exists() and pasted_only.exists() and not recycled
+        view.store.delete(other)
+        assert recycled == [pasted_only.name] and not pasted_only.exists() and note.exists()
+        view.new_chat(save=False)
         # Dropped files and pasted pictures are attached: the agent gets their paths, the bubble only their names.
         document = folder / "chair-dimensions.pdf"
         document.write_bytes(b"%PDF-1.4 fixture")
@@ -656,7 +812,7 @@ def run():
         pasted = QtCore.QMimeData()
         pasted.setImageData(picture)
         view.input.insertFromMimeData(pasted)
-        assert len(view.attachments.files) == 2 and view.attachments.isVisible() and view.input.toPlainText() == ""
+        assert len(view.attachments.files) == 2 and view.attachments.isVisible() and view.input.toPlainText() == "", (view.attachments.files, view.attachments.isVisible(), view.isVisible(), view.input.toPlainText())
         # The picture shows as a small preview, the PDF as a pill; the corner button removes the picture.
         kinds = [isinstance(chip, chat.PictureChip) for chip in view.attachments.chips]
         assert kinds == [False, True] and not view.attachments.chips[1].thumbnail.pixmap().isNull()

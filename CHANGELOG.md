@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.9.5 - 2026-12-28
+
+- Added: Keys in the chat. Esc stops the agent, also while there is text in the message box. Up in an empty box brings back the last sent message and Up again an earlier one; Down goes back. Typed text is never replaced.
+- Added: Edit and Send Now on every queued chat message. Edit puts the message with its attachments back in the box. Send Now stops the reply that is running and sends that message next; the rest of the queue follows.
+- Added: The time the agent has been working shows beside Thinking, Writing or Working in 3ds Max.
+- Added: Rename in Chat History. The pencil on a chat's row turns its title into a text field; an empty name brings back the title from the first message.
+- Added: Chat History search looks inside the messages too and shows the place it found. The search field appears with three chats.
+- Improved: The chat keeps its own copy of each attached file up to 25 MB, so previews, Edit and Retry still work after the original was moved. The agent still works with the original file.
+- Improved: The message box grows up to 12 lines when the panel is tall enough.
+- Changed: Deleting a chat also removes its attachments. Copies are deleted; pictures pasted into the chat and viewport captures go to the Recycle Bin. The agent is told to copy such a picture to the scene's folder before the scene uses it.
+- Fixed: Text copied from Excel or Word is pasted as text. The chat took the picture that these programs put beside it.
+- Fixed: Esc in the chat no longer closes the panel.
+
 ## 1.9.4 - 2026-12-28
 
 - Added: The Strata card in Use Local Models connects Strata in one click. Strata has a chat with tools of its own, so it needs no other client. While Strata is open the server is added through its local interface; while it is closed its settings file is backed up and only the Max Ultra MCP entry is added. Uninstalling through MaxPkg removes the entry again.

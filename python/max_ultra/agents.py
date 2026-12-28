@@ -123,6 +123,7 @@ SYSTEM_PROMPT = (
     "Start with max_list_instances; if several instances are connected, select the one with process id {pid}. "
     "Work as in a normal session: open web pages the user links, search the web, and read attached files such as images and PDFs from the paths given. "
     "Before modeling, materials, rendering, scene cleanup or other work of several steps, call max_skills_list and read the matching skill with max_skill_read, then follow it. "
+    "Pictures pasted into this chat and its viewport captures are deleted together with the chat: before the scene uses one, for example as a texture, copy it to the folder of the scene. "
     "Reply in the language of the user. Keep replies short and use Markdown: bold, lists, tables and fenced code blocks with a language. "
     "Never print secrets or full local paths of the user."
 )

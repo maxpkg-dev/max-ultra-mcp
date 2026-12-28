@@ -1022,7 +1022,11 @@ class AssistantMessage(QtWidgets.QWidget):
         status.addWidget(self.spinner)
         self.status_label = QtWidgets.QLabel("Thinking...")
         themes.set_style(self.status_label, "color:@muted_text; background:transparent;")
-        status.addWidget(self.status_label, 1)
+        status.addWidget(self.status_label)
+        self.clock_label = QtWidgets.QLabel()
+        self.clock_label.setTextFormat(Qt.PlainText)
+        self.clock_label.setToolTip("How long the agent has been working on this message")
+        status.addWidget(self.clock_label, 1)
         self.layout_.addWidget(self.status)
         self.status.hide()
         self.stats = QtWidgets.QWidget(self)
@@ -1139,6 +1143,14 @@ class AssistantMessage(QtWidgets.QWidget):
         if running:
             self.copy_button.hide()
             self.retry_button.hide()
+            self.update_clock()
+
+    def update_clock(self):
+        """The time since the message was sent, in whole seconds from the first one on."""
+        seconds = int(time.monotonic() - self.started)
+        text = "" if seconds < 1 else "{} s".format(seconds) if seconds < 60 else "{} min {} s".format(*divmod(seconds, 60))
+        if self.clock_label.text() != text:
+            self.clock_label.setText(text)
 
     def finish(self, ok):
         self.failed = not ok
@@ -1153,7 +1165,8 @@ class AssistantMessage(QtWidgets.QWidget):
             force = True
         self.points = points
         set_font(self.caption, "QLabel { color:@muted_text; background:transparent; }", points - 2)
-        set_font(self.status_label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+        for label in (self.status_label, self.clock_label):
+            set_font(label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
         size_copy_button(self.copy_button, points)
         size_copy_button(self.retry_button, points)
         for badge in self.badges:
@@ -1176,9 +1189,12 @@ IMAGE_SUFFIXES = AGENT_IMAGE_SUFFIXES
 
 
 class UserMessage(QtWidgets.QWidget):
-    def __init__(self, text, parent=None, files=(), message=None):
+    def __init__(self, text, parent=None, files=(), message=None, copies=()):
         super().__init__(parent)
         self.files = [Path(path) for path in files or []]
+        # The chat's own copy of each file, or None; it stands in once the original is moved or deleted.
+        copies = [Path(path) if path else None for path in copies or []]
+        self.copies = (copies + [None] * len(self.files))[:len(self.files)]
         # What the user typed, without the attachment line of the bubble.
         self.message = message if message is not None else strip_caption(text, self.files)
         self.actions_allowed = True
@@ -1196,7 +1212,8 @@ class UserMessage(QtWidgets.QWidget):
         inner.setContentsMargins(11, 7, 11, 7)
         # Attached pictures show as small previews above the text, like in the agent's own app.
         self.previews = []
-        images = [path for path in self.files if path.suffix.lower() in IMAGE_SUFFIXES and path.is_file()]
+        shown = [copy if copy is not None and copy.is_file() else path for path, copy in zip(self.files, self.copies)]
+        images = [path for path in shown if path.suffix.lower() in IMAGE_SUFFIXES and path.is_file()]
         if images:
             strip = QtWidgets.QHBoxLayout()
             strip.setSpacing(6)
@@ -1226,6 +1243,11 @@ class UserMessage(QtWidgets.QWidget):
         actions.addWidget(self.edit_button)
         actions.addWidget(self.copy_button)
         column.addLayout(actions)
+
+    def available_files(self):
+        """The attached files that can be sent again: the original where it still is, else the chat's copy."""
+        found = [path if path.is_file() else copy for path, copy in zip(self.files, self.copies)]
+        return [path for path in found if path is not None and path.is_file()]
 
     def set_actions_allowed(self, allowed):
         self.actions_allowed = allowed
@@ -1263,6 +1285,10 @@ class ChatInput(QtWidgets.QPlainTextEdit):
         self.focus_changed = None
         self.attach_files = None
         self.attach_image = None
+        # Set by the chat: the texts of the messages sent in it, newest first, and the height of the chat field.
+        self.sent_texts = None
+        self.field_height = None
+        self.recalled = None
 
     def canInsertFromMimeData(self, source):
         if (source.hasUrls() and any(url.isLocalFile() for url in source.urls())) or source.hasImage():
@@ -1275,10 +1301,16 @@ class ChatInput(QtWidgets.QPlainTextEdit):
         if files and self.attach_files:
             self.attach_files(files)
             return
-        if source.hasImage() and self.attach_image:
+        if source.hasImage() and self.attach_image and not self.is_copied_text(source):
             self.attach_image(source.imageData())
             return
         super().insertFromMimeData(source)
+
+    @staticmethod
+    def is_copied_text(source):
+        """Excel and Word put a picture of copied text beside the text; a browser puts at most the address beside a copied picture."""
+        text = source.text().strip() if source.hasText() else ""
+        return bool(text) and not re.match(r"^(https?|file|data|blob):\S+$", text)
 
     def contextMenuEvent(self, event):
         """Cut, Copy, Paste and Select All in the panel's menu style; Paste still attaches files and pictures."""
@@ -1320,16 +1352,45 @@ class ChatInput(QtWidgets.QPlainTextEdit):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
             self.submitted.emit()
             return
+        if event.key() in (Qt.Key_Up, Qt.Key_Down) and not event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier) and self.recall(event.key() == Qt.Key_Up):
+            return
         super().keyPressEvent(event)
 
-    MAX_LINES = 6
+    def event(self, event):
+        # Esc and the arrows belong to the message box while it has the focus, not to a 3ds Max shortcut.
+        if event.type() == QtCore.QEvent.ShortcutOverride and event.key() in (Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def recall(self, older):
+        """Up in an empty box brings back the last sent message, Up again an earlier one, Down goes back. Typed text is never replaced."""
+        text = self.toPlainText()
+        browsing = self.recalled is not None and text == self.recalled[1] and self.textCursor().atEnd()
+        if self.isReadOnly() or not (browsing or (older and not text)):
+            return False
+        texts = self.sent_texts() if self.sent_texts else []
+        index = (self.recalled[0] if browsing else -1) + (1 if older else -1)
+        if index >= len(texts):
+            return browsing
+        self.recalled = (index, texts[index]) if index >= 0 else None
+        self.setPlainText(texts[index] if index >= 0 else "")
+        self.moveCursor(QtGui.QTextCursor.End)
+        return True
+
+    MAX_LINES = 12
+    # Always allowed, even in a short panel, where more lines would push the conversation out of view.
+    FREE_LINES = 6
 
     def line_count(self):
         # The plain-text layout measures its document in lines, wrapped lines included.
         return max(1, int(round(self.document().size().height())))
 
     def fit_height(self):
-        lines = min(self.MAX_LINES, self.line_count())
+        limit = self.MAX_LINES
+        if self.field_height:
+            limit = min(limit, max(self.FREE_LINES, int(self.field_height() * 0.4 / max(1, self.fontMetrics().lineSpacing()))))
+        lines = min(limit, self.line_count())
         height = int(lines * self.fontMetrics().lineSpacing() + 2 * self.document().documentMargin() + 2)
         if self.height() != height:
             self.setFixedHeight(height)
@@ -1677,8 +1738,10 @@ def attachment_caption(text, files):
 
 
 class MessageQueue(QtWidgets.QFrame):
-    """Messages written while the agent works; each is sent in turn and can be removed before it starts."""
+    """Messages written while the agent works; each is sent in turn and can be sent now, changed or removed before it starts."""
     changed = QtCore.Signal()
+    send_requested = QtCore.Signal(int)
+    edit_requested = QtCore.Signal(int)
 
     def __init__(self, root, parent=None):
         super().__init__(parent)
@@ -1707,12 +1770,18 @@ class MessageQueue(QtWidgets.QFrame):
             del self.files[index]
             self.rebuild()
 
-    def take(self):
-        if not self.items:
+    def take(self, index=0):
+        if not 0 <= index < len(self.items):
             return None, []
-        text, files = self.items.pop(0), self.files.pop(0)
+        text, files = self.items.pop(index), self.files.pop(index)
         self.rebuild()
         return text, files
+
+    def move_first(self, index):
+        if 0 < index < len(self.items):
+            self.items.insert(0, self.items.pop(index))
+            self.files.insert(0, self.files.pop(index))
+            self.rebuild()
 
     def clear(self):
         self.items = []
@@ -1737,10 +1806,19 @@ class MessageQueue(QtWidgets.QFrame):
             label.setMinimumWidth(0)
             label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
             line.addWidget(label, 1)
-            remove = action(self.root, "close", "Remove from Queue", lambda checked=False, number=index: self.remove(number))
-            remove.setToolButtonStyle(Qt.ToolButtonIconOnly)
-            remove.setAccessibleName("Remove queued message " + str(index + 1))
-            line.addWidget(remove)
+            buttons = QtWidgets.QHBoxLayout()
+            buttons.setSpacing(2)
+            for name, icon_name, tip, handler in (
+                    ("send", "send", "Send now; a reply that is still running is stopped first", lambda checked=False, number=index: self.send_requested.emit(number)),
+                    ("edit", "pencil", "Edit: take this message out of the queue and back into the message box", lambda checked=False, number=index: self.edit_requested.emit(number)),
+                    ("remove", "close", "Remove from the queue", lambda checked=False, number=index: self.remove(number))):
+                button = action(self.root, icon_name, tip, handler)
+                button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+                button.setToolTip(tip)
+                button.setAccessibleName("{} queued message {}".format(name.capitalize(), index + 1))
+                buttons.addWidget(button)
+                setattr(row, name + "_button", button)
+            line.addLayout(buttons)
             self.layout_.addWidget(row)
             self.rows.append(row)
         self.setVisible(bool(self.items))
@@ -1756,10 +1834,10 @@ class MessageQueue(QtWidgets.QFrame):
         for row in self.rows:
             label = row.findChild(QtWidgets.QLabel)
             set_font(label, "QLabel { color:@text; background:transparent; }", points - 1)
-            button = row.findChild(QtWidgets.QToolButton)
-            themes.set_style(button, "QToolButton { min-height:0; padding:0; border-radius:3px; }")
-            button.setFixedSize(size, size)
-            button.setIconSize(QtCore.QSize(size - 6, size - 6))
+            for button in (row.send_button, row.edit_button, row.remove_button):
+                themes.set_style(button, "QToolButton { min-height:0; padding:0; border-radius:3px; }")
+                button.setFixedSize(size, size)
+                button.setIconSize(QtCore.QSize(size - 6, size - 6))
 
 
 HISTORY_ROW_STYLE = ("QFrame#historyRow { background:transparent; border:none; border-radius:6px; }"
@@ -1770,7 +1848,11 @@ HISTORY_DELETE_STYLE = ("QToolButton { background:transparent; border:none; bord
                         " QToolButton:hover { background:@button_hover_background; }")
 HISTORY_SEARCH_STYLE = ("QLineEdit { background:@field_background; color:@field_text; border:1px solid @field_border;"
                         " border-radius:6px; padding:2px 6px; selection-background-color:@selection_background; }"
-                        " QLineEdit:focus { border-color:@focus_border; }")
+                        " QLineEdit:focus { border-color:@focus_border; }"
+                        # The clear button is a tool button: with the panel's button height it sat below the middle.
+                        " QLineEdit QToolButton { min-height:0; min-width:0; padding:0px; border:none; background:transparent; }")
+HISTORY_RENAME_STYLE = ("QLineEdit { background:@field_background; color:@field_text; border:1px solid @focus_border; border-radius:4px;"
+                        " padding:0px 3px; min-height:0; selection-background-color:@selection_background; }")
 HISTORY_CONFIRM_STYLE = "QFrame#historyConfirm { background:@log_warning_background; border:1px solid @log_warning; border-radius:6px; } QFrame#historyConfirm QLabel { background:transparent; color:@text; }"
 
 
@@ -1799,8 +1881,38 @@ def elided(text, points, width, bold=False):
     return QtGui.QFontMetrics(font).elidedText(text, Qt.ElideRight, max(20, width))
 
 
+class TitleEdit(QtWidgets.QLineEdit):
+    """The title of a chat while it is renamed: Enter or a click elsewhere keeps the text, Esc leaves the old one."""
+    closed = QtCore.Signal(bool)
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.done = False
+        self.setMaxLength(120)
+        self.setAccessibleName("New name of the chat")
+
+    def close_with(self, keep):
+        if not self.done:
+            self.done = True
+            # The row goes away with its editor, so never inside the editor's own event.
+            QtCore.QTimer.singleShot(0, lambda: self.closed.emit(keep))
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+            self.close_with(event.key() != Qt.Key_Escape)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        # The menu of the editor takes the focus for a moment only.
+        if event.reason() != Qt.PopupFocusReason:
+            self.close_with(True)
+
+
 class HistoryRow(QtWidgets.QFrame):
-    """One saved chat: its title, agent and time; a click opens it, the bin asks to delete it."""
+    """One saved chat: its title, agent and time; a click opens it, the pencil renames it, the bin asks to delete it."""
     def __init__(self, popup, entry, current):
         super().__init__()
         self.popup = popup
@@ -1822,50 +1934,87 @@ class HistoryRow(QtWidgets.QFrame):
             label.setTextFormat(Qt.PlainText)
             text.addWidget(label)
         layout.addLayout(text, 1)
-        self.delete = QtWidgets.QToolButton()
-        self.delete.setIcon(QtGui.QIcon(str(popup.view.root / "assets/icons/trash-2.svg")))
-        self.delete.setToolTip("Delete this chat from the history")
-        self.delete.setAccessibleName("Delete chat " + str(entry.get("title", "")))
-        self.delete.setCursor(Qt.ArrowCursor)
-        themes.set_style(self.delete, HISTORY_DELETE_STYLE)
-        policy = self.delete.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.delete.setSizePolicy(policy)
-        self.delete.clicked.connect(lambda: popup.ask_delete(entry))
-        self.delete.hide()
-        layout.addWidget(self.delete, 0, Qt.AlignVCenter)
+        self.text_layout = text
+        self.editor = None
+        self.rename = self.row_button("pencil", "Rename this chat", "Rename chat ", self.start_rename)
+        self.delete = self.row_button("trash-2", "Delete this chat from the history", "Delete chat ", lambda: popup.ask_delete(entry))
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.setSpacing(0)
+        buttons.addWidget(self.rename)
+        buttons.addWidget(self.delete)
+        layout.addLayout(buttons)
         self.setAccessibleName(str(entry.get("title", "")))
 
+    def row_button(self, icon_name, tip, name, handler):
+        button = QtWidgets.QToolButton()
+        button.setIcon(QtGui.QIcon(str(self.popup.view.root / "assets/icons" / (icon_name + ".svg"))))
+        button.setToolTip(tip)
+        button.setAccessibleName(name + str(self.entry.get("title", "")))
+        button.setCursor(Qt.ArrowCursor)
+        themes.set_style(button, HISTORY_DELETE_STYLE)
+        policy = button.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        button.setSizePolicy(policy)
+        button.clicked.connect(lambda checked=False: handler())
+        button.hide()
+        return button
+
+    def start_rename(self):
+        """The title becomes a text field in its own place; the row keeps its height."""
+        if self.editor is not None or self.popup.pending is not None:
+            return
+        self.setFixedHeight(self.height())
+        self.editor = TitleEdit(str(self.entry.get("title") or ""))
+        set_font(self.editor, HISTORY_RENAME_STYLE, self.points)
+        # The frame takes its room from the row's own margin above, so the text keeps its full height.
+        extra = 4
+        margins = self.row_layout.contentsMargins()
+        self.row_layout.setContentsMargins(margins.left(), max(0, margins.top() - extra // 2), margins.right(), max(0, margins.bottom() - extra // 2))
+        self.editor.setFixedHeight(self.title.height() + extra)
+        self.editor.closed.connect(lambda keep: self.popup.finish_rename(self.entry, self.editor.text() if keep else None))
+        self.text_layout.insertWidget(0, self.editor)
+        self.title.hide()
+        self.setCursor(Qt.ArrowCursor)
+        self.editor.selectAll()
+        self.editor.setFocus(Qt.OtherFocusReason)
+
     def set_points(self, points, width):
+        self.points = points
         tiny = points <= 8
         self.row_layout.setContentsMargins(6 if tiny else 9, 3 if tiny else 5, 4 if tiny else 6, 3 if tiny else 5)
         edge = max(16, int(points * 2))
-        self.delete.setFixedSize(edge, edge)
-        self.delete.setIconSize(QtCore.QSize(edge - 6, edge - 6))
+        for button in (self.rename, self.delete):
+            button.setFixedSize(edge, edge)
+            button.setIconSize(QtCore.QSize(edge - 6, edge - 6))
         set_font(self.title, "QLabel { color:@text; background:transparent; }", points)
         set_font(self.meta, "QLabel { color:@muted_text; background:transparent; }", points - 2)
-        room = width - self.row_layout.contentsMargins().left() - self.row_layout.contentsMargins().right() - edge - 6
+        room = width - self.row_layout.contentsMargins().left() - self.row_layout.contentsMargins().right() - 2 * edge - 6
         self.title.setText(elided(str(self.entry.get("title") or "New chat"), points, room))
         agent = adapter_for(self.entry.get("client") or "").label if self.entry.get("client") in [adapter.identifier for adapter in ADAPTERS] else "Agent"
-        self.meta.setText(elided("{} · {}".format(agent, format_when(self.entry.get("updated"))), points - 2, room))
+        when = format_when(self.entry.get("updated"))
+        # A chat found by its messages shows the found place instead of the agent.
+        found = self.entry.get("snippet")
+        self.meta.setText(elided("{} · {}".format(when, found) if found else "{} · {}".format(agent, when), points - 2, room))
 
     def enterEvent(self, event):
+        self.rename.show()
         self.delete.show()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
+        self.rename.hide()
         self.delete.hide()
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+        if event.button() == Qt.LeftButton and self.editor is None and self.rect().contains(event.pos()):
             self.popup.choose(self.entry.get("id"))
             return
         super().mouseReleaseEvent(event)
 
 
 class ChatHistoryPopup(QtWidgets.QFrame):
-    """Saved chats under the History button: search, open, delete one or clear all, with a confirmation inside."""
+    """Saved chats under the History button: search, open, rename, delete one or clear all, with a confirmation inside."""
     VISIBLE_ROWS = 8
 
     def __init__(self, view):
@@ -1887,7 +2036,8 @@ class ChatHistoryPopup(QtWidgets.QFrame):
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText("Search chats")
         self.search.setClearButtonEnabled(True)
-        self.search.setAccessibleName("Search chats by title")
+        self.search.setToolTip("Finds words in the titles and in the messages")
+        self.search.setAccessibleName("Search chats by title and messages")
         self.search.textChanged.connect(self.fill)
         self.search.returnPressed.connect(self.open_first)
         layout.addWidget(self.search)
@@ -2010,8 +2160,8 @@ class ChatHistoryPopup(QtWidgets.QFrame):
             self.rows.append(row)
         total = len(everything)
         self.count.setText("{} chat{}".format(total, "" if total == 1 else "s") if total else "")
-        # Search shows once the list is long enough to need it.
-        self.search.setVisible(total > 6)
+        # Search looks inside the messages too, so it helps as soon as there are a few chats.
+        self.search.setVisible(total > 2)
         self.scroll.setVisible(bool(entries))
         self.empty.setVisible(not entries)
         self.empty.setText("No chats match this search." if everything else "No saved chats yet. Each conversation is kept here when you start a new one.")
@@ -2033,10 +2183,15 @@ class ChatHistoryPopup(QtWidgets.QFrame):
         self.hide()
         self.view.open_chat(identifier)
 
+    def finish_rename(self, entry, name):
+        if name is not None and name != entry.get("title"):
+            self.view.rename_chat(entry.get("id"), name)
+        self.fill()
+
     def ask_delete(self, entry):
         """entry None means every chat. The agent's own sessions stay untouched either way."""
         self.pending = entry if entry is not None else "all"
-        keep = "Claude Code, Codex and OpenCode keep their own sessions on this computer."
+        keep = "Pictures pasted into {} go to the Recycle Bin. Claude Code, Codex and OpenCode keep their own sessions on this computer.".format("them" if entry is None else "it")
         if entry is None:
             total = len(self.view.store.entries())
             text = "Delete all {} chat{} from the panel history? {}".format(total, "" if total == 1 else "s", keep)
@@ -2091,6 +2246,7 @@ class ChatView(QtWidgets.QWidget):
         self.store = ChatStore(Path(getattr(client, "state_directory", self.root)) / "chat")
         self.chat_id = ""
         self.chat_created = None
+        self.chat_name = ""
         self.context_note = ""
         self.read_only = False
         self.history_popup = None
@@ -2209,10 +2365,14 @@ class ChatView(QtWidgets.QWidget):
         holder.setContentsMargins(8, 6, 8, 8)
         self.queue = MessageQueue(self.root, self)
         self.queue.changed.connect(self.update_send_button)
+        self.queue.send_requested.connect(self.send_queued_now)
+        self.queue.edit_requested.connect(self.edit_queued)
         self.attachments = AttachmentBar(self.root, self)
         self.attachments.changed.connect(self.update_send_button)
         self.input.attach_files = lambda files: [self.attachments.add(path) for path in files]
         self.input.attach_image = self.attach_image
+        self.input.sent_texts = self.sent_texts
+        self.input.field_height = self.field.height
         holder.setSpacing(4)
         self.resume_bar = QtWidgets.QFrame()
         self.resume_bar.setObjectName("chatResume")
@@ -2252,10 +2412,29 @@ class ChatView(QtWidgets.QWidget):
         self.timer.setInterval(50)
         self.timer.timeout.connect(self.tick)
         self.pending_next = False
+        self.send_next = False
         self.setAcceptDrops(True)
         self.set_running(False)
         self.restore_history()
         self.rerender()
+
+    def keyPressEvent(self, event):
+        # Reached from the message box and from any text of the conversation: they leave Esc to their parents.
+        if event.key() == Qt.Key_Escape:
+            if self.busy():
+                self.stop()
+            # Never passed on: the panel closes on Esc, and the agent may have finished just before the key was pressed.
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def sent_texts(self):
+        """What the user typed in this chat, newest first, without repeats in a row."""
+        texts = []
+        for widget in reversed(self.messages):
+            if isinstance(widget, UserMessage) and widget.message.strip() and (not texts or texts[-1] != widget.message):
+                texts.append(widget.message)
+        return texts
 
     def eventFilter(self, watched, event):
         if event.type() == QtCore.QEvent.ContextMenu and watched in (self.content, self.scroll.viewport()):
@@ -2681,7 +2860,8 @@ class ChatView(QtWidgets.QWidget):
         entries = []
         for widget in self.messages:
             if isinstance(widget, UserMessage):
-                entries.append({"role": "user", "text": widget.label.text(), "message": widget.message, "files": [str(path) for path in widget.files]})
+                entries.append({"role": "user", "text": widget.label.text(), "message": widget.message, "files": [str(path) for path in widget.files],
+                                "copies": [copy.name if copy is not None else "" for copy in widget.copies]})
             elif isinstance(widget, AssistantMessage):
                 parts = []
                 for part in widget.parts:
@@ -2711,7 +2891,7 @@ class ChatView(QtWidgets.QWidget):
             self.chat_created = time.time()
         try:
             identifier = self.store.save({"id": self.chat_id or None, "client": self.client_id, "session": self.session,
-                                          "created": self.chat_created, "context": self.context_note, "messages": entries})
+                                          "created": self.chat_created, "context": self.context_note, "name": self.chat_name, "messages": entries})
         except (OSError, ValueError) as error:
             self.log("warning", "Chat history was not saved: {}".format(error))
             return
@@ -2760,6 +2940,7 @@ class ChatView(QtWidgets.QWidget):
         self.chat_created = chat.get("created") or time.time()
         self.session = str(chat.get("session") or "")
         self.context_note = str(chat.get("context") or "")
+        self.chat_name = str(chat.get("name") or "")
         self.load_entries(chat["messages"])
         self.remember_current()
         self.update_empty_text()
@@ -2790,12 +2971,21 @@ class ChatView(QtWidgets.QWidget):
 
     def continue_in_new_chat(self):
         entries = self.history_entries()
-        title = chat_title(entries)
+        title = self.chat_name or chat_title(entries)
         note = transcript(entries)
         self.new_chat()
         self.context_note = note
         self.add_divider("Continues \u201c{}\u201d".format(title))
         self.input.setFocus()
+
+    def rename_chat(self, identifier, name):
+        try:
+            name = self.store.rename(identifier, name)
+        except (OSError, ValueError) as error:
+            self.log("warning", "Chat was not renamed: {}".format(error))
+            return
+        if identifier == self.chat_id:
+            self.chat_name = name
 
     def delete_chat(self, identifier):
         """Delete one chat from the panel history only; the agent's own session files stay."""
@@ -2829,7 +3019,9 @@ class ChatView(QtWidgets.QWidget):
             role = entry.get("role")
             if role == "user":
                 message_text = entry.get("message")
-                user = UserMessage(str(entry.get("text", "")), files=[str(path) for path in entry.get("files") or [] if isinstance(path, str)],
+                files = [str(path) for path in entry.get("files") or [] if isinstance(path, str)]
+                copies = entry.get("copies") if isinstance(entry.get("copies"), list) and len(entry["copies"]) == len(files) else []
+                user = UserMessage(str(entry.get("text", "")), files=files, copies=[self.store.attachment_path(name) for name in copies],
                                    message=message_text if isinstance(message_text, str) else None)
                 self.append(user)
             elif role == "assistant":
@@ -2890,17 +3082,39 @@ class ChatView(QtWidgets.QWidget):
         user = self.request_for(reply)
         if user is None or self.read_only or self.busy():
             return
-        files = [path for path in user.files if path.is_file()]
-        missing = [path.name for path in user.files if not path.is_file()]
-        if missing:
+        files = user.available_files()
+        if len(files) < len(user.files):
+            missing = [path.name for path, copy in zip(user.files, user.copies) if not path.is_file() and not (copy is not None and copy.is_file())]
             self.log("warning", "Retry without attachments that are gone: " + ", ".join(missing))
         if user.message or files:
             self.send_text(user.message, files)
 
     def edit_message(self, user):
-        """The message goes back into the box to be changed and sent as a new one; a draft already there is kept."""
+        """The message goes back into the box to be changed and sent as a new one."""
         if self.read_only or self.busy():
             return
+        self.put_in_box(user.message, user.available_files())
+
+    def edit_queued(self, index):
+        """A queued message leaves the queue and goes back into the box."""
+        if 0 <= index < len(self.queue.items):
+            self.put_in_box(*self.queue.take(index))
+
+    def send_queued_now(self, index):
+        """The running reply is stopped and this message is sent next; the rest of the queue follows it as usual."""
+        if self.read_only or not 0 <= index < len(self.queue.items):
+            return
+        if self.busy():
+            self.queue.move_first(index)
+            self.send_next = True
+            self.stop()
+        elif self.pending_next:
+            self.queue.move_first(index)
+        else:
+            self.send_text(*self.queue.take(index))
+
+    def put_in_box(self, text, files):
+        """Text and attachments into the message box; a draft already there is kept."""
         draft = self.input.toPlainText()
         cursor = self.input.textCursor()
         if draft.strip():
@@ -2908,17 +3122,17 @@ class ChatView(QtWidgets.QWidget):
             cursor.movePosition(QtGui.QTextCursor.End)
             cursor.insertText("\n\n")
             start = cursor.position()
-            cursor.insertText(user.message)
+            cursor.insertText(text)
             cursor.setPosition(start)
             cursor.movePosition(QtGui.QTextCursor.End, QtGui.QTextCursor.KeepAnchor)
         else:
-            self.input.setPlainText(user.message)
+            self.input.setPlainText(text)
             cursor = self.input.textCursor()
             cursor.movePosition(QtGui.QTextCursor.End)
         self.input.setTextCursor(cursor)
         known = {str(path) for path in self.attachments.files}
-        for path in user.files:
-            if path.is_file() and str(path) not in known:
+        for path in files:
+            if str(path) not in known:
                 self.attachments.add(path)
         self.input.setFocus()
 
@@ -2981,7 +3195,7 @@ class ChatView(QtWidgets.QWidget):
             # A chat continued from one whose session is gone carries that conversation as context, once.
             prompt = "Earlier conversation from the Max Ultra MCP panel, for context:\n\n" + self.context_note + "\n\n---\n\n" + prompt
         self.following = True
-        user = UserMessage(attachment_caption(text, files), files=files)
+        user = UserMessage(attachment_caption(text, files), files=files, copies=self.keep_attachments(files))
         self.append(user)
         user.set_limits(self.scroll.viewport().width() - 28, self.points)
         adapter_class = adapter_for(self.client_id)
@@ -3019,6 +3233,25 @@ class ChatView(QtWidgets.QWidget):
         message.set_running(True)
         self.set_running(True)
         self.timer.start()
+
+    def keep_attachments(self, files):
+        """The chat's own copy of each file. The agent still gets the original path, so a texture it assigns stays where the user keeps it."""
+        known = [(path, copy) for widget in self.messages if isinstance(widget, UserMessage) for path, copy in zip(widget.files, widget.copies) if copy is not None]
+        copies = []
+        for path in files:
+            copy = None
+            try:
+                state = path.stat()
+                for earlier, kept in known:
+                    if earlier == path and kept.is_file() and (kept.stat().st_size, int(kept.stat().st_mtime)) == (state.st_size, int(state.st_mtime)):
+                        copy = kept
+                        break
+                else:
+                    copy = self.store.keep_attachment(path)
+            except OSError as error:
+                self.log("warning", "The chat keeps no copy of {}: {}".format(path.name, error))
+            copies.append(copy)
+        return copies
 
     def choose_files(self):
         files, _ = QtWidgets.QFileDialog.getOpenFileNames(self.window(), "Attach Files", "", "All files (*)")
@@ -3111,6 +3344,7 @@ class ChatView(QtWidgets.QWidget):
         self.clear_view()
         self.chat_id = ""
         self.chat_created = None
+        self.chat_name = ""
         self.context_note = ""
         self.remember_current()
         self.set_read_only("")
@@ -3128,6 +3362,7 @@ class ChatView(QtWidgets.QWidget):
             widget.deleteLater()
         self.messages = []
         self.pending_next = False
+        self.send_next = False
         self.queue.clear()
         self.attachments.take()
         self.empty.show()
@@ -3194,13 +3429,15 @@ class ChatView(QtWidgets.QWidget):
                 self.current = message = None
                 self.set_running(False)
                 self.save_history()
-                if event["ok"] and not event.get("stopped") and self.queue.items:
+                wanted, self.send_next = self.send_next, False
+                if self.queue.items and not self.read_only and (wanted or (event["ok"] and not event.get("stopped"))):
                     self.pending_next = True
                 else:
                     # The agent is done, failed, stopped or waits with a paused queue: the user may want to look.
                     self.reply_finished.emit()
         if self.current is not None:
             self.current.render(self.points)
+            self.current.update_clock()
             for spinner in self.current.findChildren(Spinner):
                 if spinner.isVisible():
                     spinner.advance()
@@ -3350,6 +3587,8 @@ class ChatView(QtWidgets.QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.arrange_suggestions()
+        # The most lines the message box may take depends on the height of the chat.
+        QtCore.QTimer.singleShot(0, self.input.fit_height)
         width = self.scroll.viewport().width() - 28
         for widget in self.messages:
             if isinstance(widget, UserMessage):
