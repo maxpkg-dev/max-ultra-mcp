@@ -252,6 +252,126 @@ def run():
         assert restored.chat_id == view.chat_id
         restored.dispose()
         restored.deleteLater()
+        # Copy buttons and the conversation's menu put exactly the right text on the clipboard; the user's clipboard comes back.
+        clipboard = QtWidgets.QApplication.clipboard()
+        kept_clipboard = clipboard.mimeData()
+        kept_clipboard = {fmt: bytes(kept_clipboard.data(fmt)) for fmt in kept_clipboard.formats()} if kept_clipboard is not None else {}
+        labels = lambda menu: [item.text() for item in menu.actions() if not item.isSeparator()]
+        pick = lambda menu, label: [item for item in menu.actions() if item.text() == label][0].trigger()
+        try:
+            answer = [widget for widget in view.messages if isinstance(widget, chat.AssistantMessage) and "Table" in widget.plain_text()][-1]
+            user = [widget for widget in view.messages if isinstance(widget, UserMessage)][-1]
+            assert not answer.copy_button.isHidden() and answer.copy_button.height() == answer.badges[0].height() or answer.copy_button.height() >= 14
+            answer.copy_button.click()
+            assert clipboard.text() == answer.plain_text() and "```maxscript" in clipboard.text() and "Material not found" not in clipboard.text()
+            assert answer.copy_button.text() == "Copied" and answer.stats_layout.indexOf(answer.copy_button) == 0
+            assert user.copy_button.isHidden() and user.copy_button.sizePolicy().retainSizeWhenHidden()
+            user.enterEvent(QtGui.QEnterEvent(QtCore.QPointF(2, 2), QtCore.QPointF(2, 2), QtCore.QPointF(2, 2)) if hasattr(QtGui, "QEnterEvent") else QtCore.QEvent(QtCore.QEvent.Enter))
+            assert not user.copy_button.isHidden()
+            user.copy_button.click()
+            assert clipboard.text() == user.label.text()
+            user.leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
+            assert user.copy_button.isHidden()
+            # No copy while a reply is still being written, and none for a reply without text.
+            writing = chat.AssistantMessage(ROOT, "Claude Code")
+            writing.set_running(True)
+            writing.add_text("Half an answer")
+            writing.update_stats_row()
+            assert writing.copy_button.isHidden()
+            writing.finish(True)
+            assert not writing.copy_button.isHidden()
+            silent = chat.AssistantMessage(ROOT, "Claude Code")
+            silent.finish(False)
+            assert silent.copy_button.isHidden() and silent.stats.isHidden()
+            # Agent text: Copy (the selection), Copy Message, Select All, Copy Chat; over a link also Copy Link.
+            segments = [widget for part in answer.parts if isinstance(part, chat.TextPart) for widget in part.widgets]
+            markdown = segments[0]
+            markdown.selectAll()
+            point = markdown.viewport().mapToGlobal(QtCore.QPoint(2, 2))
+            menu = view.build_context_menu(markdown.viewport(), point)
+            assert labels(menu) == ["Copy", "Copy Message", "Select All", "Copy Chat"]
+            assert all(item.icon().isNull() is False for item in menu.actions() if not item.isSeparator())
+            pick(menu, "Copy")
+            assert clipboard.text() and clipboard.text() in markdown.toPlainText()
+            pick(menu, "Copy Message")
+            assert clipboard.text() == answer.plain_text()
+            menu.deleteLater()
+            linked = [widget for widget in segments if isinstance(widget, chat.MarkdownSegment) and "the site" in widget.toPlainText()][0]
+            found = linked.document().find("the site")
+            cursor = QtGui.QTextCursor(linked.document())
+            cursor.setPosition(found.selectionStart() + 2)
+            spot = linked.cursorRect(cursor).center()
+            menu = view.build_context_menu(linked.viewport(), linked.viewport().mapToGlobal(spot))
+            assert "Copy Link" in labels(menu) and "Copy" not in labels(menu)
+            pick(menu, "Copy Link")
+            assert clipboard.text() == "https://3dground.net"
+            menu.deleteLater()
+            # A code block adds Copy Code; tool steps and empty space offer only what applies there.
+            code = [widget for widget in segments if isinstance(widget, chat.CodeSegment)][0]
+            menu = view.build_context_menu(code.editor.viewport(), code.editor.viewport().mapToGlobal(QtCore.QPoint(3, 3)))
+            assert labels(menu) == ["Copy Code", "Copy Message", "Select All", "Copy Chat"]
+            pick(menu, "Copy Code")
+            assert clipboard.text() == code.source and "wirecolor" in clipboard.text()
+            pick(menu, "Select All")
+            assert code.editor.textCursor().selectedText().replace("\u2029", "\n") == code.source
+            menu.deleteLater()
+            steps = [part for part in answer.parts if isinstance(part, chat.ToolSteps)][0]
+            menu = view.build_context_menu(steps, steps.mapToGlobal(QtCore.QPoint(3, 3)))
+            assert labels(menu) == ["Copy Message", "Copy Chat"]
+            menu.deleteLater()
+            menu = view.build_context_menu(view.content, view.content.mapToGlobal(QtCore.QPoint(1, 1)))
+            assert labels(menu) == ["Copy Chat"]
+            pick(menu, "Copy Chat")
+            whole = clipboard.text()
+            assert whole.startswith("**You**") and "**Claude Code**" in whole and answer.plain_text() in whole and user.label.text() in whole
+            assert "Material not found" not in whole and "tokens" not in whole
+            menu.deleteLater()
+            # A user message: Copy Message and Select All of its text.
+            menu = view.build_context_menu(user.label, user.label.mapToGlobal(QtCore.QPoint(2, 2)))
+            assert labels(menu) == ["Copy Message", "Select All", "Copy Chat"]
+            pick(menu, "Select All")
+            assert user.label.selectedText() == user.label.text()
+            pick(menu, "Copy Message")
+            assert clipboard.text() == user.label.text()
+            menu.deleteLater()
+            menu = view.build_context_menu(user.label, user.label.mapToGlobal(QtCore.QPoint(2, 2)))
+            assert labels(menu) == ["Copy", "Copy Message", "Select All", "Copy Chat"]
+            menu.deleteLater()
+            # The message box: Cut, Copy, Paste, Select All; Paste still attaches files instead of typing paths.
+            view.input.setPlainText("hello there")
+            view.input.selectAll()
+            menu = view.input.edit_menu(ROOT)
+            assert labels(menu) == ["Cut", "Copy", "Paste", "Select All"]
+            pick(menu, "Copy")
+            assert clipboard.text() == "hello there"
+            menu.deleteLater()
+            attachment = folder / "pasted-from-menu.txt"
+            attachment.write_text("notes", encoding="utf-8")
+            data = QtCore.QMimeData()
+            data.setUrls([QtCore.QUrl.fromLocalFile(str(attachment))])
+            clipboard.setMimeData(data)
+            view.input.setPlainText("")
+            menu = view.input.edit_menu(ROOT)
+            assert [item.isEnabled() for item in menu.actions() if not item.isSeparator()] == [False, False, True, False]
+            pick(menu, "Paste")
+            assert [Path(path).name for path in view.attachments.files] == ["pasted-from-menu.txt"] and view.input.toPlainText() == ""
+            view.attachments.take()
+            menu.deleteLater()
+            # A read-only chat from the history keeps the menu without anything that edits.
+            view.input.setPlainText("draft")
+            view.input.selectAll()
+            view.set_read_only("Claude Code no longer has this conversation.")
+            menu = view.input.edit_menu(ROOT)
+            assert "Paste" not in labels(menu) and not [item for item in menu.actions() if item.text() == "Cut"][0].isEnabled()
+            menu.deleteLater()
+            assert "Copy Chat" in labels(view.build_context_menu(view.content, view.content.mapToGlobal(QtCore.QPoint(1, 1))))
+            view.set_read_only("")
+            view.input.setPlainText("")
+        finally:
+            restored_data = QtCore.QMimeData()
+            for fmt, payload in kept_clipboard.items():
+                restored_data.setData(fmt, QtCore.QByteArray(payload))
+            clipboard.setMimeData(restored_data)
         # New Chat keeps the old chat in History; a click there reopens it and the next message resumes its session.
         first_id = view.chat_id
         assert len(view.store.entries()) >= 1

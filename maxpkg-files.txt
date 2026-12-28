@@ -186,6 +186,7 @@ assets/icons/panel-top-close.svg
 assets/icons/plug-zap.svg
 assets/icons/power.svg
 assets/icons/refresh-cw.svg
+assets/icons/scissors.svg
 assets/icons/search.svg
 assets/icons/settings.svg
 assets/icons/skills.svg
@@ -216,6 +217,7 @@ assets/icons/book-open.svg
 assets/icons/globe.svg
 assets/icons/check.svg
 assets/icons/circle-question-mark.svg
+assets/icons/clipboard-paste.svg
 assets/themes/bindings.json
 assets/themes/graphite.json
 assets/themes/forest.json

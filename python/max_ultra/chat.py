@@ -271,6 +271,55 @@ class StepIcon(QtWidgets.QStackedWidget):
         self.setCurrentWidget(self.mark)
 
 
+MESSAGE_COPY_STYLE = ("QToolButton { background:transparent; border:none; border-radius:4px; padding:0px; min-height:0; }"
+                      " QToolButton:hover { background:@recessed_background; }")
+
+
+def chat_view_of(widget):
+    """The ChatView a conversation widget belongs to, or None outside the chat."""
+    node = widget
+    while node is not None:
+        if isinstance(node, ChatView):
+            return node
+        node = node.parentWidget()
+    return None
+
+
+def chat_menu(parent):
+    """The panel's themed menu (the Skills window's rounded menu) for the chat."""
+    from .dialogs import SkillsMenu
+    return SkillsMenu(parent)
+
+
+def add_menu_item(menu, root, icon_name, label, handler, shortcut=None):
+    item = menu.addAction(QtGui.QIcon(str(Path(root) / "assets/icons" / (icon_name + ".svg"))) if icon_name else QtGui.QIcon(), label)
+    if shortcut is not None:
+        item.setShortcut(QtGui.QKeySequence(shortcut))
+        item.setShortcutVisibleInContextMenu(True)
+    item.setIconVisibleInMenu(True)
+    item.triggered.connect(handler)
+    return item
+
+
+def message_copy_button(root, label, text):
+    """A small muted icon that copies a whole message, with the same Copied feedback as code blocks."""
+    button = copy_action(root, label, text)
+    button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+    button.setToolTip(label)
+    button.setMinimumSize(0, 0)
+    themes.set_style(button, MESSAGE_COPY_STYLE)
+    policy = button.sizePolicy()
+    policy.setRetainSizeWhenHidden(True)
+    button.setSizePolicy(policy)
+    return button
+
+
+def size_copy_button(button, points):
+    edge = max(14, int(points * 1.75))
+    button.setFixedSize(edge, edge)
+    button.setIconSize(QtCore.QSize(edge - 4, edge - 4))
+
+
 class AutoHeightBrowser(QtWidgets.QTextBrowser):
     """A Markdown segment as tall as its text; the chat scroll area does all scrolling."""
     def __init__(self, parent=None):
@@ -304,6 +353,10 @@ class AutoHeightBrowser(QtWidgets.QTextBrowser):
             QtGui.QDesktopServices.openUrl(url)
 
     def contextMenuEvent(self, event):
+        view = chat_view_of(self)
+        if view is not None:
+            view.show_context_menu(self.viewport(), self.viewport().mapToGlobal(event.pos()))
+            return
         from .dialogs import ResponsiveSkillBrowser
         menu = ResponsiveSkillBrowser.document_menu(self, event.pos())
         try:
@@ -448,6 +501,13 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
             super().wheelEvent(event)
         else:
             event.ignore()
+
+    def contextMenuEvent(self, event):
+        view = chat_view_of(self)
+        if view is not None:
+            view.show_context_menu(self.viewport(), self.viewport().mapToGlobal(event.pos()))
+        else:
+            super().contextMenuEvent(event)
 
 
 class CodeSegment(QtWidgets.QFrame):
@@ -855,6 +915,10 @@ class AssistantMessage(QtWidgets.QWidget):
         self.stats = QtWidgets.QWidget(self)
         self.stats.setStyleSheet("background:transparent")
         self.stats_layout = FlowLayout(self.stats, 4)
+        # Copy sits first in the row under a finished reply: the whole answer as its Markdown, nothing else.
+        self.copy_button = message_copy_button(root, "Copy Answer", self.plain_text)
+        self.stats_layout.addWidget(self.copy_button)
+        self.copy_button.hide()
         self.badges = []
         self.stats_data = None
         self.layout_.addWidget(self.stats)
@@ -877,7 +941,13 @@ class AssistantMessage(QtWidgets.QWidget):
                 badge.set_points(self.points)
                 self.stats_layout.addWidget(badge)
                 self.badges.append(badge)
-        self.stats.setVisible(bool(self.badges))
+        self.update_stats_row()
+
+    def update_stats_row(self):
+        finished = not self.status.isVisible() and self.status.property("running") is not True
+        copyable = finished and bool(self.plain_text().strip())
+        self.copy_button.setVisible(copyable)
+        self.stats.setVisible(bool(self.badges) or copyable)
 
     def stats_text(self):
         return " ".join(badge.text() for badge in self.badges)
@@ -928,12 +998,16 @@ class AssistantMessage(QtWidgets.QWidget):
     def set_running(self, running, text="Thinking..."):
         self.status_label.setText(text)
         self.status.setVisible(running)
+        self.status.setProperty("running", bool(running))
+        if running:
+            self.copy_button.hide()
 
     def finish(self, ok):
         self.set_running(False)
         for part in self.parts:
             if isinstance(part, ToolSteps):
                 part.finish_all(ok)
+        self.update_stats_row()
 
     def render(self, points, force=False):
         if points != self.points:
@@ -941,6 +1015,7 @@ class AssistantMessage(QtWidgets.QWidget):
         self.points = points
         set_font(self.caption, "QLabel { color:@muted_text; background:transparent; }", points - 2)
         set_font(self.status_label, "QLabel { color:@muted_text; background:transparent; }", points - 1)
+        size_copy_button(self.copy_button, points)
         for badge in self.badges:
             badge.set_points(points)
         for part in self.parts:
@@ -966,7 +1041,12 @@ class UserMessage(QtWidgets.QWidget):
         self.files = [Path(path) for path in files or []]
         row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
         row.addStretch(1)
+        root = Path(__file__).resolve().parents[2]
+        self.copy_button = message_copy_button(root, "Copy Message", lambda: self.label.text())
+        self.copy_button.hide()
+        row.addWidget(self.copy_button, 0, Qt.AlignBottom)
         self.bubble = QtWidgets.QFrame()
         self.bubble.setObjectName("chatBubble")
         themes.set_style(self.bubble, BUBBLE_STYLE)
@@ -991,11 +1071,22 @@ class UserMessage(QtWidgets.QWidget):
         self.label.setTextFormat(Qt.PlainText)
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        # The conversation's own menu replaces the label's standard one.
+        self.label.setContextMenuPolicy(Qt.NoContextMenu)
         inner.addWidget(self.label)
         row.addWidget(self.bubble)
 
+    def enterEvent(self, event):
+        self.copy_button.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.copy_button.hide()
+        super().leaveEvent(event)
+
     def set_limits(self, width, points):
         set_font(self.label, "QLabel { background:transparent; color:@text; }", points)
+        size_copy_button(self.copy_button, points)
         limit = max(120, int(width * 0.8))
         natural = self.label.fontMetrics().boundingRect(0, 0, 100000, 1000, 0, self.label.text()).width() + 24
         edge = max(48, round(points * 9))
@@ -1045,6 +1136,27 @@ class ChatInput(QtWidgets.QPlainTextEdit):
             self.attach_image(source.imageData())
             return
         super().insertFromMimeData(source)
+
+    def contextMenuEvent(self, event):
+        """Cut, Copy, Paste and Select All in the panel's menu style; Paste still attaches files and pictures."""
+        root = Path(__file__).resolve().parents[2]
+        menu = self.edit_menu(root)
+        try:
+            menu.exec_(event.globalPos())
+        finally:
+            menu.deleteLater()
+
+    def edit_menu(self, root):
+        menu = chat_menu(self)
+        selected = self.textCursor().hasSelection()
+        editable = not self.isReadOnly() and self.isEnabled()
+        add_menu_item(menu, root, "scissors", "Cut", self.cut, QtGui.QKeySequence.Cut).setEnabled(selected and editable)
+        add_menu_item(menu, root, "copy", "Copy", self.copy, QtGui.QKeySequence.Copy).setEnabled(selected)
+        if editable:
+            add_menu_item(menu, root, "clipboard-paste", "Paste", self.paste, QtGui.QKeySequence.Paste).setEnabled(self.canPaste())
+        menu.addSeparator()
+        add_menu_item(menu, root, "square-dashed", "Select All", self.selectAll, QtGui.QKeySequence.SelectAll).setEnabled(bool(self.toPlainText()))
+        return menu
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
@@ -1790,6 +1902,9 @@ class ChatView(QtWidgets.QWidget):
         self.scroll.setWidget(self.content)
         self.scroll.viewport().setAutoFillBackground(False)
         self.content.setAutoFillBackground(False)
+        # Right-clicks anywhere in the conversation (steps, captions, bubbles, empty space) reach one menu.
+        self.content.installEventFilter(self)
+        self.scroll.viewport().installEventFilter(self)
         field.addWidget(self.scroll, 1)
         self.empty = self.build_empty_state()
         self.list.insertWidget(0, self.empty)
@@ -1876,6 +1991,100 @@ class ChatView(QtWidgets.QWidget):
         self.set_running(False)
         self.restore_history()
         self.rerender()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.ContextMenu and watched in (self.content, self.scroll.viewport()):
+            position = event.globalPos()
+            target = self.content.childAt(self.content.mapFromGlobal(position)) or self.content
+            self.show_context_menu(target, position)
+            return True
+        return super().eventFilter(watched, event)
+
+    def menu_context(self, widget, position):
+        """What is under the pointer: the message, a code block, a text widget, a link and the selection."""
+        message = code = text = None
+        node = widget
+        while node is not None and node is not self.content and node is not self:
+            if isinstance(node, CodeSegment) and code is None:
+                code = node
+            if isinstance(node, (AutoHeightBrowser, CodeEditor)) and text is None:
+                text = node
+            if isinstance(node, (AssistantMessage, UserMessage)) and message is None:
+                message = node
+            node = node.parentWidget()
+        if text is None and isinstance(message, UserMessage) and (widget is message.label or message.bubble.isAncestorOf(widget) or widget is message.bubble):
+            text = message.label
+        link = ""
+        if isinstance(text, AutoHeightBrowser):
+            link = text.anchorAt(text.viewport().mapFromGlobal(position))
+        if isinstance(text, QtWidgets.QLabel):
+            selection = text.selectedText()
+        elif text is not None:
+            # The fragment's plain text turns table cells and paragraphs into lines, unlike selectedText().
+            selection = text.textCursor().selection().toPlainText()
+        else:
+            selection = ""
+        return {"message": message, "code": code, "text": text, "link": link, "selection": selection}
+
+    def message_text(self, message):
+        if isinstance(message, UserMessage):
+            return message.label.text()
+        if isinstance(message, AssistantMessage) and message is not self.current:
+            return message.plain_text()
+        return ""
+
+    def chat_markdown(self):
+        """The whole conversation as Markdown: who said what, without tool steps, stats or notes."""
+        blocks = []
+        for widget in self.messages:
+            if isinstance(widget, UserMessage):
+                blocks.append("**You**\n\n" + widget.label.text())
+            elif isinstance(widget, AssistantMessage):
+                text = widget.plain_text().strip()
+                if text:
+                    blocks.append("**{}**\n\n{}".format(widget.caption.text(), text))
+            elif isinstance(widget, QtWidgets.QLabel) and widget.text():
+                blocks.append("---\n\n_{}_".format(widget.text()))
+        return "\n\n".join(blocks)
+
+    def build_context_menu(self, widget, position):
+        found = self.menu_context(widget, position)
+        clipboard = QtWidgets.QApplication.clipboard()
+        menu = chat_menu(self)
+        if found["selection"]:
+            add_menu_item(menu, self.root, "copy", "Copy", lambda: clipboard.setText(found["selection"]), QtGui.QKeySequence.Copy)
+        if found["link"]:
+            add_menu_item(menu, self.root, "link-2", "Copy Link", lambda: clipboard.setText(found["link"]))
+        if found["code"] is not None and found["code"].source:
+            add_menu_item(menu, self.root, "copy", "Copy Code", lambda: clipboard.setText(found["code"].source or ""))
+        message_text = self.message_text(found["message"])
+        if message_text:
+            add_menu_item(menu, self.root, "copy", "Copy Message", lambda: clipboard.setText(message_text))
+        if menu.actions():
+            menu.addSeparator()
+        text = found["text"]
+        if text is not None:
+            if isinstance(text, QtWidgets.QLabel):
+                select = lambda: text.setSelection(0, len(text.text()))
+            else:
+                select = text.selectAll
+            add_menu_item(menu, self.root, "square-dashed", "Select All", select, QtGui.QKeySequence.SelectAll)
+        chat_text = self.chat_markdown()
+        if chat_text:
+            add_menu_item(menu, self.root, "copy", "Copy Chat", lambda: clipboard.setText(self.chat_markdown()))
+        if menu.actions() and menu.actions()[-1].isSeparator():
+            menu.removeAction(menu.actions()[-1])
+        return menu
+
+    def show_context_menu(self, widget, position):
+        menu = self.build_context_menu(widget, position)
+        if not menu.actions():
+            menu.deleteLater()
+            return
+        try:
+            menu.exec_(position)
+        finally:
+            menu.deleteLater()
 
     def composer_focus(self, focused):
         self.composer.setProperty("focused", focused)
