@@ -375,8 +375,7 @@ def run():
         def tint(text):
             cursor = onboarding.detail.document().find(text)
             assert not cursor.isNull(), text
-            table = cursor.currentTable()
-            return table.cellAt(cursor).format().background().color().name() if table else ""
+            return next((background.name() for table, bar, background in onboarding.detail.cards if table.firstPosition() <= cursor.position() <= table.lastPosition()), "")
 
         def role(kind):
             return QtGui.QColor(themes.style("@log_" + kind + "_background")).name()
@@ -387,6 +386,25 @@ def run():
         assert tint("Synthetic start") == "" and tint("Synthetic failure") == role("error")
         assert tint("<detail> opencode") == role("error") and tint("<detail> t3code") == role("success")
         assert tint("Get a local model") == "", 'The guide is not part of a group'
+        # The groups have rounded corners: the corner shows the field behind, the inside the group's color and the left edge its bar.
+        onboarding.detail.verticalScrollBar().setValue(0)
+        application.processEvents()
+        picture = onboarding.detail.viewport().grab().toImage()
+        ratio = picture.devicePixelRatio()
+        table, bar, background = onboarding.detail.cards[0]
+        card = onboarding.detail.card_rect(table)
+        pixel = lambda x, y: picture.pixelColor(int(x * ratio), int(y * ratio)).name()
+        assert pixel(card.right() - 12, card.top() + 3) == background.name() == role("error")
+        assert pixel(card.left() + 1.5, card.center().y()) == bar.name()
+        # Text rows inside the group: the same room above the first and below the last one, give or take the letters' own shape.
+        inside = [y for y in range(int(card.top()) + 1, int(card.bottom())) if any(pixel(x, y) != background.name() for x in range(int(card.left()) + 10, int(card.right()) - 10))]
+        assert abs((inside[0] - card.top()) - (card.bottom() - inside[-1])) <= 5, (card, inside[0], inside[-1])
+        cards = [onboarding.detail.card_rect(entry[0]) for entry in onboarding.detail.cards]
+        assert all(upper.bottom() < lower.top() for upper, lower in zip(cards, cards[1:])), 'Groups do not touch'
+        outside = pixel(card.center().x(), card.top() - 3)
+        for x in (card.left() + 0.5, card.right() - 0.5):
+            for y in (card.top() + 0.5, card.bottom() - 0.5):
+                assert pixel(x, y) == outside, (x, y, pixel(x, y), outside)
         # Without Strata, or without an agent for Orca, the card shows its steps in the guide; the site opens only from the link there.
         assert [label.text() for label in onboarding.local_statuses] == ["Check failed — refresh status", "MCP Ready", "Not installed", "No agents found"]
         assert [button.toolTip() for button in onboarding.local_cards[2:]] == ["Show the steps for Strata below", "Show the steps for Orca below"]

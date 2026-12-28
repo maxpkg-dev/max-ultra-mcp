@@ -65,12 +65,15 @@ STATE_KINDS = {"configured": "success", "check_failed": "error", "install_failed
                "restart_required": "warning", "not_configured": "warning", "partly_connected": "warning", "agents_missing": "warning"}
 
 
+CARD_PADDING = 7
+
+
 def message_card(kind, body):
     """A group for text that matters: a tinted block with a bar in the journal's color for its kind, red for an error."""
-    # Two table cells, because Qt rich text draws no border on one side only.
+    # Qt rich text has no rounded corners, so SetupJournal takes the colors of the two cells and draws the group itself.
     return ('<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:8px; margin-bottom:0px"><tr>'
             '<td width="4" style="background-color:@log_{0}"></td>'
-            '<td style="background-color:@log_{0}_background; padding:7px 10px 7px 10px">{1}</td></tr></table>').format(kind, body)
+            '<td style="background-color:@log_{0}_background; padding:{2}px 10px {2}px 10px">{1}</td></tr></table>').format(kind, body, CARD_PADDING)
 
 
 class PassiveBrowser(QtWidgets.QTextBrowser):
@@ -85,6 +88,61 @@ class PassiveBrowser(QtWidgets.QTextBrowser):
     def loadResource(self, resource_type, url):
         # Imported documents cannot fetch network or local resources implicitly.
         return QtCore.QByteArray()
+
+
+class SetupJournal(PassiveBrowser):
+    """Shows message_card() groups with rounded corners, painted under the text."""
+    CARD_RADIUS = 7
+
+    def __init__(self):
+        super().__init__()
+        self.cards = []
+
+    def clear(self):
+        self.cards = []
+        super().clear()
+
+    def setHtml(self, content):
+        self.cards = []
+        super().setHtml(content)
+        for table in self.document().rootFrame().childFrames():
+            if not isinstance(table, QtGui.QTextTable) or table.columns() != 2:
+                continue
+            colors = []
+            for column in range(2):
+                cell = table.cellAt(0, column)
+                cell_format = cell.format()
+                colors.append(cell_format.background().color())
+                # The square background would cover the rounded one.
+                cell_format.clearBackground()
+                cell.setFormat(cell_format)
+            self.cards.append((table, colors[0], colors[1]))
+
+    def card_rect(self, table):
+        # The frame's height includes its margin, so top and bottom come from the text itself; the room above and below it is then equal.
+        layout = self.document().documentLayout()
+        cell = table.cellAt(0, 1)
+        rect = layout.frameBoundingRect(table)
+        rect.setTop(layout.blockBoundingRect(cell.firstCursorPosition().block()).top() - CARD_PADDING)
+        rect.setBottom(layout.blockBoundingRect(cell.lastCursorPosition().block()).bottom() + CARD_PADDING)
+        return rect.translated(-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self.viewport())
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        for table, bar, background in self.cards:
+            rect = self.card_rect(table)
+            if not rect.intersects(QtCore.QRectF(event.rect())):
+                continue
+            shape = QtGui.QPainterPath()
+            shape.addRoundedRect(rect, self.CARD_RADIUS, self.CARD_RADIUS)
+            strip = QtGui.QPainterPath()
+            strip.addRect(QtCore.QRectF(rect.left(), rect.top(), 4, rect.height()))
+            painter.fillPath(shape, background)
+            painter.fillPath(shape.intersected(strip), bar)
+        painter.end()
+        super().paintEvent(event)
 
 
 class ResponsiveSkillBrowser(PassiveBrowser):
@@ -543,7 +601,7 @@ class Onboarding(Window):
         self.mode_button.setMinimumHeight(48)
         self.mode_button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         setup_layout.addWidget(self.mode_button)
-        self.detail = PassiveBrowser()
+        self.detail = SetupJournal()
         self.detail.setObjectName("setupJournal")
         self.detail.setReadOnly(True)
         self.detail.setOpenLinks(False)
