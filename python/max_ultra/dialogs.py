@@ -65,7 +65,8 @@ STATE_KINDS = {"configured": "success", "check_failed": "error", "install_failed
                "restart_required": "warning", "not_configured": "warning", "partly_connected": "warning", "agents_missing": "warning"}
 
 
-CARD_PADDING = 7
+# A text line has about 4 px of its own room above and below the letters, so 8 looks the same as 12 at the sides.
+CARD_PADDING, CARD_SIDE_PADDING = 8, 12
 
 
 def message_card(kind, body):
@@ -73,7 +74,7 @@ def message_card(kind, body):
     # Qt rich text has no rounded corners, so SetupJournal takes the colors of the two cells and draws the group itself.
     return ('<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:8px; margin-bottom:0px"><tr>'
             '<td width="4" style="background-color:@log_{0}"></td>'
-            '<td style="background-color:@log_{0}_background; padding:{2}px 10px {2}px 10px">{1}</td></tr></table>').format(kind, body, CARD_PADDING)
+            '<td style="background-color:@log_{0}_background; padding:{2}px {3}px {2}px {3}px">{1}</td></tr></table>').format(kind, body, CARD_PADDING, CARD_SIDE_PADDING)
 
 
 class PassiveBrowser(QtWidgets.QTextBrowser):
