@@ -57,6 +57,35 @@ def pump(application, view, count=20):
         application.processEvents()
 
 
+def options_row_metrics(view):
+    """Visible gaps above and below the row under the message box, and how far each control's ink is off the row's center line."""
+    field = view.field
+    shown = [widget for widget in (view.model_picker, view.effort_picker, view.mic_button) if widget.isVisibleTo(view)]
+    rects = [QtCore.QRect(widget.mapTo(field, QtCore.QPoint(0, 0)), widget.size()) for widget in shown]
+    top = min(rect.top() for rect in rects)
+    bottom = max(rect.bottom() for rect in rects)
+    composer_bottom = view.composer.mapTo(field, QtCore.QPoint(0, view.composer.height() - 1)).y()
+    above = top - composer_bottom - 1
+    below = (field.height() - 1) - bottom - 1
+    image = field.grab().toImage()
+    ratio = image.devicePixelRatio() or 1.0
+    background = image.pixelColor(int(2 * ratio), int((composer_bottom + 2) * ratio))
+    center = (top + bottom + 1) / 2.0
+    offsets = []
+    for rect in rects:
+        if rect.height() != bottom - top + 1:
+            offsets.append(99.0)
+        inked = []
+        for y in range(rect.top(), rect.bottom() + 1):
+            for x in range(rect.left() + 1, rect.right()):
+                color = image.pixelColor(int(x * ratio), int(y * ratio))
+                if abs(color.red() - background.red()) + abs(color.green() - background.green()) + abs(color.blue() - background.blue()) > 90:
+                    inked.append(y)
+                    break
+        offsets.append(((min(inked) + max(inked) + 1) / 2.0 - center) if inked else 99.0)
+    return above, below, offsets
+
+
 def run():
     application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     # Fenced code is split from prose; an unclosed fence while streaming stays code.
@@ -582,6 +611,28 @@ def run():
         view.picker.setCurrentIndex(view.picker.findData("claudeCode"))
         application.processEvents()
         assert view.model_picker.findData(view.REFRESH_MODELS) < 0
+        # The row under the message box is centered in its strip at every size tier, with two pickers, one or none.
+        for width in (240, 300, 420, 760, 1400, 1800):
+            panel.resize(width, 900 if width >= 1800 else 640)
+            for case in ("claudeCode", "opencode", "none"):
+                view.picker.setCurrentIndex(view.picker.findData("opencode" if case == "none" else case))
+                if case == "opencode":
+                    view.model_picker.setCurrentIndex(0)
+                if case == "none":
+                    view.model_picker.hide()
+                    view.effort_picker.hide()
+                for _ in range(3):
+                    application.processEvents()
+                above, below, offsets = options_row_metrics(view)
+                expected = [2, 1, 0][["claudeCode", "opencode", "none"].index(case)]
+                shown = [widget for widget in (view.model_picker, view.effort_picker) if widget.isVisibleTo(view)]
+                assert len(shown) == expected, (width, case, len(shown))
+                assert above == below and above >= 3, (width, case, above, below)
+                # Ink of text without descenders, arrows and the microphone glyph share the row's center line.
+                assert all(abs(offset) <= 1.0 for offset in offsets), (width, case, offsets)
+        view.picker.setCurrentIndex(view.picker.findData("claudeCode"))
+        panel.resize(760, 640)
+        application.processEvents()
         # Narrow panels keep the scene pills, mode switch and message box usable.
         panel.resize(300, 520)
         application.processEvents()

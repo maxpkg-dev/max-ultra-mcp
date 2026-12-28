@@ -2889,7 +2889,11 @@ class ChatView(QtWidgets.QWidget):
         self.toolbar.setSpacing(side)
         self.list.setContentsMargins(side, gap, side, gap)
         self.list.setSpacing(gap * 2)
-        self.holder.setContentsMargins(side, gap, side, side)
+        # The row under the message box sits in the middle of its own strip: as much room above as below.
+        around = 4 if tiny else 9 if extra_large else 7 if large else 5
+        self.holder.setContentsMargins(side, gap, side, around)
+        self.options_bar.setContentsMargins(0, max(0, around - self.holder.spacing()), 0, 0)
+        self.options_around = around
         self.composer_layout.setContentsMargins(side, inner, inner, inner)
         self.composer_layout.setSpacing(side)
         self.composer_actions.setSpacing(inner)
