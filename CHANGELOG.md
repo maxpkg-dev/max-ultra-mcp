@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 1.9.5 - 2026-12-28
+## 1.9.5 - 2026-12-29
 
 - Added: Keys in the chat. Esc stops the agent, also while there is text in the message box. Up in an empty box brings back the last sent message and Up again an earlier one; Down goes back. Typed text is never replaced.
 - Added: Edit and Send Now on every queued chat message. Edit puts the message with its attachments back in the box. Send Now stops the reply that is running and sends that message next; the rest of the queue follows.
