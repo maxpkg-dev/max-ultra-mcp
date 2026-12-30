@@ -324,6 +324,10 @@ async function run() {
   assert.match(materialDiagnosticScript, /getClassInstances Bitmaptexture/);
   assert.match(materialDiagnosticScript, /doesFileExist bitmapPath/);
   assert.doesNotMatch(materialDiagnosticScript, /select nodeValue|delete nodeValue/);
+  // 3ds Max refuses local functions that call each other, and a return at the top level loses the report.
+  assert.doesNotMatch(materialDiagnosticScript, /^ {2}fn /m);
+  assert.match(materialDiagnosticScript, /struct McpMaterialJson/);
+  assert.doesNotMatch(materialDiagnosticScript, /^ {2}return /m);
 
   const isolatedJobs = new JobRegistry({ maximumJobs: 10 });
   const isolatedJob = isolatedJobs.create({ type: "fixture", instanceId: "mock-max-2027-1" });

@@ -18,6 +18,7 @@ DESTRUCTIVE_STYLE = "QToolButton { background:@delete_background; color:@delete_
 STYLE = """
 QWidget { background: @window_background; color: @text; font-family: 'Segoe UI'; font-size: 11pt; }
 QDialog { border: 1px solid @border; }
+QSizeGrip { background: transparent; }
 QToolButton, QPushButton { background: @button_background; border: 1px solid @border; border-radius: 4px; padding: 4px; min-height: 20px; }
 QToolButton:hover, QPushButton:hover { background: @button_hover; border-color: @accent; }
 QToolButton:focus, QPushButton:focus, QLineEdit:focus { border: 1px solid @focus_border; }

@@ -29,40 +29,44 @@ function generateMaterialDiagnosticsScript(options = {}) {
   local maximumRecords = ${limit}
   local maximumJsonCharacters = 12000
 
-  fn mcpJsonEscape inputValue = (
-    local escapedValue = inputValue as string
-    escapedValue = substituteString escapedValue "\\\\" "\\\\\\\\"
-    escapedValue = substituteString escapedValue "\\\"" "\\\\\""
-    escapedValue = substituteString escapedValue "\\r" "\\\\r"
-    escapedValue = substituteString escapedValue "\\n" "\\\\n"
-    escapedValue = substituteString escapedValue "\\t" "\\\\t"
-    return escapedValue
-  )
+  -- MAXScript local functions cannot call each other; struct members can.
+  struct McpMaterialJson (
+    fn mcpJsonEscape inputValue = (
+      local escapedValue = inputValue as string
+      escapedValue = substituteString escapedValue "\\\\" "\\\\\\\\"
+      escapedValue = substituteString escapedValue "\\\"" "\\\\\""
+      escapedValue = substituteString escapedValue "\\r" "\\\\r"
+      escapedValue = substituteString escapedValue "\\n" "\\\\n"
+      escapedValue = substituteString escapedValue "\\t" "\\\\t"
+      return escapedValue
+    ),
 
-  fn mcpJoinStrings stringValues separatorValue = (
-    local joinedValue = ""
-    for stringIndex in 1 to stringValues.count do (
-      if (stringIndex > 1) do joinedValue += separatorValue
-      joinedValue += stringValues[stringIndex]
+    fn mcpJoinStrings stringValues separatorValue = (
+      local joinedValue = ""
+      for stringIndex in 1 to stringValues.count do (
+        if (stringIndex > 1) do joinedValue += separatorValue
+        joinedValue += stringValues[stringIndex]
+      )
+      return joinedValue
+    ),
+
+    fn mcpJsonStringArray stringValues = (
+      local jsonValues = #()
+      for stringValue in stringValues do append jsonValues ("\\"" + (mcpJsonEscape stringValue) + "\\"")
+      return "[" + (mcpJoinStrings jsonValues ",") + "]"
+    ),
+
+    fn mcpNodeRecord nodeValue materialClassValue emptySlotCount missingPaths = (
+      local nodeHandle = nodeValue.handle as string
+      local layerName = try (nodeValue.layer.name as string) catch ("")
+      local className = try ((classOf nodeValue) as string) catch ("Unknown")
+      return "{\\"node\\":{\\"handle\\":" + nodeHandle + ",\\"name\\":\\"" + (mcpJsonEscape nodeValue.name) + "\\"}," +
+        "\\"className\\":\\"" + (mcpJsonEscape className) + "\\",\\"layer\\":\\"" + (mcpJsonEscape layerName) + "\\"," +
+        "\\"materialClass\\":\\"" + (mcpJsonEscape materialClassValue) + "\\",\\"emptySlots\\":" + (emptySlotCount as string) + "," +
+        "\\"missingPaths\\":" + (mcpJsonStringArray missingPaths) + "}"
     )
-    return joinedValue
   )
-
-  fn mcpJsonStringArray stringValues = (
-    local jsonValues = #()
-    for stringValue in stringValues do append jsonValues ("\\"" + (mcpJsonEscape stringValue) + "\\"")
-    return "[" + (mcpJoinStrings jsonValues ",") + "]"
-  )
-
-  fn mcpNodeRecord nodeValue materialClassValue emptySlotCount missingPaths = (
-    local nodeHandle = nodeValue.handle as string
-    local layerName = try (nodeValue.layer.name as string) catch ("")
-    local className = try ((classOf nodeValue) as string) catch ("Unknown")
-    return "{\\"node\\":{\\"handle\\":" + nodeHandle + ",\\"name\\":\\"" + (mcpJsonEscape nodeValue.name) + "\\"}," +
-      "\\"className\\":\\"" + (mcpJsonEscape className) + "\\",\\"layer\\":\\"" + (mcpJsonEscape layerName) + "\\"," +
-      "\\"materialClass\\":\\"" + (mcpJsonEscape materialClassValue) + "\\",\\"emptySlots\\":" + (emptySlotCount as string) + "," +
-      "\\"missingPaths\\":" + (mcpJsonStringArray missingPaths) + "}"
-  )
+  local materialJson = McpMaterialJson()
 
   local noMaterialRecords = #()
   local invalidMaterialRecords = #()
@@ -128,7 +132,7 @@ function generateMaterialDiagnosticsScript(options = {}) {
       if (missingMapsMatch) do categoryCount += 1
       if (categoryCount > 0) do (
         matchedCount += 1
-        local recordValue = mcpNodeRecord nodeValue materialClassValue emptySlotCount missingPaths
+        local recordValue = materialJson.mcpNodeRecord nodeValue materialClassValue emptySlotCount missingPaths
         local recordCost = recordValue.count * categoryCount
         if ((returnedCount < maximumRecords) and ((jsonCharacterCount + recordCost) <= maximumJsonCharacters)) do (
           if (noMaterialMatch) do append noMaterialRecords recordValue
@@ -143,16 +147,17 @@ function generateMaterialDiagnosticsScript(options = {}) {
     )
   )
 
-  return "{\\"scanned\\":" + (scannedCount as string) +
+  -- No return here: at the top level it also ends the caller and the result is lost.
+  "{\\"scanned\\":" + (scannedCount as string) +
     ",\\"matched\\":" + (matchedCount as string) +
     ",\\"returned\\":" + (returnedCount as string) +
     ",\\"truncated\\":" + ((matchedCount > returnedCount) as string) +
     ",\\"categories\\":{" +
-      "\\"noMaterial\\":[" + (mcpJoinStrings noMaterialRecords ",") + "]," +
-      "\\"invalidMaterial\\":[" + (mcpJoinStrings invalidMaterialRecords ",") + "]," +
-      "\\"emptyMultiSubSlot\\":[" + (mcpJoinStrings emptyMultiSubSlotRecords ",") + "]," +
-      "\\"unsupportedMaterial\\":[" + (mcpJoinStrings unsupportedMaterialRecords ",") + "]," +
-      "\\"materialMissingMaps\\":[" + (mcpJoinStrings materialMissingMapsRecords ",") + "]" +
+      "\\"noMaterial\\":[" + (materialJson.mcpJoinStrings noMaterialRecords ",") + "]," +
+      "\\"invalidMaterial\\":[" + (materialJson.mcpJoinStrings invalidMaterialRecords ",") + "]," +
+      "\\"emptyMultiSubSlot\\":[" + (materialJson.mcpJoinStrings emptyMultiSubSlotRecords ",") + "]," +
+      "\\"unsupportedMaterial\\":[" + (materialJson.mcpJoinStrings unsupportedMaterialRecords ",") + "]," +
+      "\\"materialMissingMaps\\":[" + (materialJson.mcpJoinStrings materialMissingMapsRecords ",") + "]" +
     "},\\"coverage\\":{\\"missingMaps\\":\\"Bitmaptexture file inputs; renderer-specific assets require max_assets_scan\\"}}"
 )`;
   const scriptLines = script.split("\n");
@@ -160,7 +165,7 @@ function generateMaterialDiagnosticsScript(options = {}) {
     .map((line, index) => line.includes("substituteString escapedValue") ? index : -1)
     .filter((index) => index >= 0);
   if (escapeLineIndexes.length !== 5) throw new Error("Material diagnostic escape helper is incomplete");
-  scriptLines[escapeLineIndexes[1]] = "    escapedValue = substituteString escapedValue " +
+  scriptLines[escapeLineIndexes[1]] = "      escapedValue = substituteString escapedValue " +
     JSON.stringify(String.fromCharCode(34)) + " " +
     JSON.stringify(String.fromCharCode(92, 34));
   return scriptLines.join("\n");

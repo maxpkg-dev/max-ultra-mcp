@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.9.6 - 2026-12-30
+
+- Fixed: The check for objects without a material works again. It failed in every scene with a MAXScript error, so the agent had to use a script of its own and red lines showed in the chat and the log. It also finds empty Multi/Sub-Object slots and missing bitmap files.
+- Fixed: The resize corner of a window no longer covers the corner of the Donate button with a dark square.
+
 ## 1.9.5 - 2026-12-29
 
 - Added: Keys in the chat. Esc stops the agent, also while there is text in the message box. Up in an empty box brings back the last sent message and Up again an earlier one; Down goes back. Typed text is never replaced.
