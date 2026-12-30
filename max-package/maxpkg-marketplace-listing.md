@@ -1,8 +1,8 @@
 # Max Ultra MCP: maxpkg.dev listing
 
-Paste-ready page texts for Max Ultra MCP 1.9.6, written on 2026-12-25 for the 1.9.0 beta and updated on 2026-12-29 for the stable release and on 2026-12-30 for 1.9.6. This file is the repository copy of the page text. It is not part of the MZP: `maxpkg-files.txt` does not list it.
+Paste-ready page texts for Max Ultra MCP 1.9.7, written on 2026-12-25 for the 1.9.0 beta and updated on 2026-12-29 for the stable release and on 2026-12-30 for 1.9.6 and 1.9.7. This file is the repository copy of the page text. It is not part of the MZP: `maxpkg-files.txt` does not list it.
 
-These texts went live on maxpkg.dev on 2026-12-25, 2026-12-29 and 2026-12-30 with the owner's approval; "Applied on the live page" below says what was done. Every statement was checked against the 1.9.6 sources (`README.md`, `CHANGELOG.md`, `docs/V1.md`, `docs/MAXPKG.md`, `python/max_ultra`, `scripts`). The rules for these texts are in `skills/max-ultra-maxpkg-publishing/references/listing-content.md`.
+These texts went live on maxpkg.dev on 2026-12-25, 2026-12-29 and 2026-12-30 with the owner's approval; "Applied on the live page" below says what was done. Every statement was checked against the 1.9.7 sources (`README.md`, `CHANGELOG.md`, `docs/V1.md`, `docs/MAXPKG.md`, `python/max_ultra`, `scripts`). The rules for these texts are in `skills/max-ultra-maxpkg-publishing/references/listing-content.md`.
 
 ## Package facts
 
@@ -11,7 +11,7 @@ The site reads these from the uploaded MZP. They are listed for checking, not fo
 | Field | Value |
 | --- | --- |
 | Name | Max Ultra MCP |
-| Version | 1.9.6, stable, released 2026-12-30 |
+| Version | 1.9.7, stable, released 2026-12-30 |
 | 3ds Max | 2022 through 2027 |
 | License | Free |
 | Developer | 3DGROUND |
@@ -21,7 +21,7 @@ The site reads these from the uploaded MZP. They are listed for checking, not fo
 
 ## Release channels on the page
 
-Since 2026-12-30 the page offers 1.9.6 as the latest stable release. It contains everything the 1.8.0 and 1.9.x betas introduced, so the texts below carry no beta marks.
+Since 2026-12-30 the page offers 1.9.7 as the latest stable release. It contains everything the 1.8.0 and 1.9.x betas introduced, so the texts below carry no beta marks.
 
 ## Short description
 
@@ -62,6 +62,7 @@ Max Ultra MCP lets an AI agent work inside your open Autodesk 3ds Max. You ask i
 - **Fewer tokens.** The AI client gets a short list of everyday tools and finds the others when it needs them.
 - **Clean uninstall.** Removing the package also removes its autostart entry and its entries in the connected AI clients.
 - **Material check fixed in 1.9.6.** The agent again finds objects without a material, empty Multi/Sub-Object slots and missing bitmap files.
+- **Chat fixes in 1.9.7.** The chat works with older Codex versions, and when an agent is not signed in, a link in the message opens its sign-in.
 
 ## Before you install
 
@@ -221,6 +222,8 @@ Name, category, license, links, cover, screenshots and videos were not changed.
 Done on 2026-12-29 for the stable 1.9.5: the Full Description got "What's new in version 1.9" and lost the beta marks, and FAQ items 2, 4, 5 and 7 were updated. Nothing else on the page was changed.
 
 Done on 2026-12-30 for the stable 1.9.6: the MZP was uploaded, "What's new in version 1.9" got the line about the material check, and twelve new screenshots of 1.9.5 were added in front of the old ones. The cover stayed.
+
+Done on 2026-12-30 for the stable 1.9.7: the MZP was uploaded and "What's new in version 1.9" got the line about the chat fixes. Nothing else on the page was changed.
 
 ## After the next release
 

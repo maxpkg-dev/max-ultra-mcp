@@ -172,6 +172,19 @@ def run():
         assert themes.style("@support_link") in banners[0].label.text()
         banners[0].label.linkActivated.emit(chat.SETUP_LINK)
         assert opened == ["cloud"]
+        # A missing sign-in offers a link that starts that agent's own sign-in, also after another agent was selected.
+        signed_out = chat.link_text(chat.adapter_for("openai")().failure_hint("401 Unauthorized"))
+        assert chat.SIGN_IN_LINK + "openai" in signed_out
+        assert chat.SIGN_IN_LINK not in chat.link_text("Sign in here")
+        sign_ins, original_sign_in = [], chat.start_sign_in
+        chat.start_sign_in = lambda adapter, executable: sign_ins.append((adapter.identifier, executable))
+        view.open_link(chat.SIGN_IN_LINK + "openai")
+        assert sign_ins == []
+        chat.find_executable = lambda adapter: adapter.executable + ".exe"
+        view.open_link(chat.SIGN_IN_LINK + "openai")
+        view.open_link(chat.SIGN_IN_LINK + "unknown")
+        assert sign_ins == [("openai", "codex.exe")]
+        chat.start_sign_in, chat.find_executable = original_sign_in, lambda adapter: None
         view.client_id = "opencode"
         view.open_setup()
         assert opened == ["cloud", "local"] and onboarding.mode == "local"

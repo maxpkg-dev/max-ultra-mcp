@@ -18,7 +18,7 @@ from .widgets import action, copy_action, ThemedComboBox, DESTRUCTIVE_STYLE, DON
 from .skills_window import FilterChip, StatusBanner, CHIP_STYLE, INSTALL_STYLE
 from .chat_history import ChatStore, chat_title, transcript
 from .agents import OPENCODE_MODELS
-from .agents import ADAPTERS, ATTACHMENT_HEADER, CODEX_PRICES, EFFORT_LABELS, REFERENCE_MODEL, codex_model, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line
+from .agents import ADAPTERS, ATTACHMENT_HEADER, CODEX_PRICES, EFFORT_LABELS, REFERENCE_MODEL, codex_model, IMAGE_SUFFIXES as AGENT_IMAGE_SUFFIXES, AgentRun, SYSTEM_PROMPT, adapter_for, find_executable, first_line, start_sign_in
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n", re.M)
 # (label, prompt, what changes in the scene or "" for read-only). A suggestion that changes the scene asks first.
@@ -161,13 +161,17 @@ class CodeHighlighter(QtGui.QSyntaxHighlighter):
 
 
 SETUP_LINK = "maxultra:ai-client-setup"
+SIGN_IN_LINK = "maxultra:sign-in:"
 URL = re.compile(r"https?://[^\s<>\"']+[^\s<>\"'.,;:!?)]")
 
 
 def link_text(text):
-    """Plain chat notices as rich text: AI Client Setup opens that window, web addresses open the browser."""
+    """Plain chat notices as rich text: AI Client Setup opens that window, Sign in here the agent's sign-in, web addresses the browser."""
     escaped = html.escape(text)
     escaped = URL.sub(lambda match: '<a href="{0}" style="color:@support_link">{1}</a>'.format(match.group(), match.group().split("://", 1)[1].rstrip("/")), escaped)
+    for adapter in ADAPTERS:
+        if text.startswith(adapter.label + " is not signed in."):
+            escaped = escaped.replace("Sign in here", '<a href="' + SIGN_IN_LINK + adapter.identifier + '" style="color:@support_link">Sign in here</a>', 1)
     return escaped.replace("AI Client Setup", '<a href="' + SETUP_LINK + '" style="color:@support_link">AI Client Setup</a>')
 
 
@@ -2643,8 +2647,22 @@ class ChatView(QtWidgets.QWidget):
     def open_link(self, address):
         if address == SETUP_LINK:
             self.open_setup()
+        elif address.startswith(SIGN_IN_LINK):
+            self.open_sign_in(address[len(SIGN_IN_LINK):])
         elif QtCore.QUrl(address).scheme().lower() in ("http", "https"):
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(address))
+
+    def open_sign_in(self, identifier):
+        """Start the agent's own sign-in; the panel never sees the account or the password."""
+        try:
+            adapter = adapter_for(identifier)
+            executable = find_executable(adapter)
+            if executable is None:
+                raise OSError(adapter.label + " was not found on this computer")
+            start_sign_in(adapter, executable)
+            self.log("info", "Sign-in opened for " + adapter.label)
+        except (OSError, ValueError) as error:
+            self.log("error", "Could not open the sign-in: {}".format(error))
 
     def open_setup(self):
         """Open AI Client Setup on the page that holds the selected agent: local models for OpenCode, cloud agents otherwise."""

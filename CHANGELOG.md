@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.9.7 - 2026-12-30
+
+- Fixed: The chat works with an older Codex. It stopped at once with "unexpected argument '--web-search'" when the Codex on the computer was an older one, such as 0.167.
+- Fixed: When the agent in the chat is not signed in, the message now has a Sign in here link that opens its sign-in. Before, it asked to run a command in a terminal, which failed when the program was not in PATH.
+- Fixed: Codex installed with npm is found when the Codex desktop app is installed too.
+
 ## 1.9.6 - 2026-12-30
 
 - Fixed: The check for objects without a material works again. It failed in every scene with a MAXScript error, so the agent had to use a script of its own and red lines showed in the chat and the log. It also finds empty Multi/Sub-Object slots and missing bitmap files.

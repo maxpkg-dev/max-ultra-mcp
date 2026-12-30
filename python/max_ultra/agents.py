@@ -275,6 +275,10 @@ class Adapter:
         """True or False when the agent's own files show whether a saved session can be resumed; None when unknown."""
         return None
 
+    # The agent's own command that opens its sign-in page in the browser.
+    sign_in = ("auth", "login")
+    sign_in_note = ""
+
     @staticmethod
     def resume_failed(text):
         lowered = str(text or "").lower()
@@ -284,12 +288,13 @@ class Adapter:
     def failure_hint(self, text):
         lowered = text.lower()
         if any(word in lowered for word in ("login", "log in", "sign in", "not logged", "unauthorized", "authenticat", "api key")):
-            return "{} is not signed in. Open a terminal, run {} and sign in, then send the message again.".format(self.label, self.executable)
+            return "{} is not signed in. Sign in here, finish in the browser, then send the message again.{}".format(self.label, self.sign_in_note)
         return ""
 
 
 class ClaudeCode(Adapter):
     identifier, label, executable = "claudeCode", "Claude Code", "claude"
+    sign_in_note = " This sign-in is separate from the Claude desktop app."
     install_url = "https://claude.ai/download"
 
     @classmethod
@@ -381,7 +386,18 @@ class ClaudeCode(Adapter):
 
 class Codex(Adapter):
     identifier, label, executable = "openai", "Codex", "codex"
+    sign_in = ("login",)
     install_url = "https://chatgpt.com/download/"
+    # Programs that refused the switches of a newer Codex; they get the same settings as config values.
+    older = set()
+
+    @classmethod
+    def retry_older(cls, executable, errors):
+        """True once per program: it stopped on an unknown switch before the request, so it can be started again."""
+        if executable in cls.older or not re.search("unexpected argument '--(web-search|effort|approvals-reviewer)'", errors):
+            return False
+        cls.older.add(executable)
+        return True
 
     @classmethod
     def session_exists(cls, session):
@@ -422,12 +438,17 @@ class Codex(Adapter):
     def command(self, executable, prompt, session, system):
         # Codex has no separate system prompt switch; the context goes in front of the first message only.
         # Live web search and automatic review of approvals make it work like an interactive session without prompts.
+        # An older Codex, such as 0.167, has no switches for these settings, and newer ones call the config values deprecated.
+        older = executable in self.older
         model = self.model or codex_model()
-        options = ["--json", "--skip-git-repo-check", "--web-search", "live"] + (["-m", model] if model else [])
-        options += ["--effort", self.effort] if self.effort else []
+        options = ["--json", "--skip-git-repo-check"] + (["-c", "web_search=live"] if older else ["--web-search", "live"])
+        options += ["-m", model] if model else []
+        if self.effort:
+            options += ["-c", "model_reasoning_effort=" + self.effort] if older else ["--effort", self.effort]
         options += ["--image=" + path for path in attached_images(prompt)]
         if session:
-            return [executable, "exec", "resume"] + options + ["--approvals-reviewer", "auto-review", session, "-"]
+            reviewer = ["-c", "approvals_reviewer=auto_review"] if older else ["--approvals-reviewer", "auto-review"]
+            return [executable, "exec", "resume"] + options + reviewer + [session, "-"]
         return [executable, "exec"] + options + ["--approve-for-me", "-"]
 
     def prepare(self, prompt, session, system):
@@ -709,15 +730,15 @@ def candidates(adapter):
         # The Codex desktop app carries its own command-line Codex; the newest package comes first.
         packages = os.path.join(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", r"C:\Program Files"), "WindowsApps")
         try:
-            names = sorted((name for name in os.listdir(packages) if name.startswith("OpenAI.Codex_")), key=package_version, reverse=True)
+            apps = sorted((app for app in os.listdir(packages) if app.startswith("OpenAI.Codex_")), key=package_version, reverse=True)
         except OSError:
-            names = []
-        for name in names:
-            yield os.path.join(packages, name, "app", "resources", "codex.exe")
+            apps = []
+        for app in apps:
+            yield os.path.join(packages, app, "app", "resources", "codex.exe")
         if local:
             folder = os.path.join(local, "OpenAI", "Codex", "bin")
             try:
-                builds = sorted((os.path.join(folder, name, "codex.exe") for name in os.listdir(folder)),
+                builds = sorted((os.path.join(folder, build, "codex.exe") for build in os.listdir(folder)),
                                 key=lambda path: os.path.getmtime(path) if os.path.isfile(path) else 0, reverse=True)
             except OSError:
                 builds = []
@@ -741,6 +762,18 @@ def available_clients():
     return [(adapter.identifier, adapter.label, find_executable(adapter)) for adapter in ADAPTERS]
 
 
+def start_sign_in(adapter, executable, launcher=subprocess.Popen):
+    """Open the agent's own sign-in in a console window by full path, so it works when the program is not in PATH.
+
+    The window closes after a successful sign-in and stays open on an error, so the user can read it.
+    """
+    environment = dict(os.environ)
+    environment.pop("CLAUDECODE", None)
+    shell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    command = '"{}" /d /s /c ""{}" {} || pause"'.format(shell, executable, " ".join(adapter.sign_in))
+    return launcher(command, cwd=os.environ.get("USERPROFILE") or None, env=environment, creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+
 def adapter_for(identifier):
     for adapter in ADAPTERS:
         if adapter.identifier == identifier:
@@ -758,33 +791,38 @@ class AgentRun:
         self.finished = False
         self.stopped = False
         self.done_seen = False
-        self.stderr = b""
         if executable.lower().endswith((".cmd", ".bat")) and any(UNSAFE_FOR_SHIM.search(argument) for argument in adapter.command("x", "", session, system)[1:]):
             raise ValueError("Unsafe argument for a command shim")
         prepare = getattr(adapter, "prepare", None)
         text = prepare(prompt, session, system) if prepare else prompt
-        command = adapter.command(executable, text, session, system)
         environment = dict(os.environ)
         # A nested Claude Code session refuses to start when it inherits the variable of a parent one.
         environment.pop("CLAUDECODE", None)
         Path(cwd).mkdir(parents=True, exist_ok=True)
-        self.process = (launcher or start_piped)(command, str(cwd), environment)
-        self.stdin_thread = threading.Thread(target=self._write, args=(text.encode("utf-8"),), name="MaxUltraChatInput", daemon=True)
-        self.stdout_thread = threading.Thread(target=self._read, name="MaxUltraChatOutput", daemon=True)
-        self.stderr_thread = threading.Thread(target=self._read_errors, name="MaxUltraChatErrors", daemon=True)
+        self.executable = executable
+        self._launch = lambda: (launcher or start_piped)(adapter.command(executable, text, session, system), str(cwd), environment)
+        self._input = text.encode("utf-8")
+        self._start()
+
+    def _start(self):
+        process = self._launch()
+        self.process, self.stderr = process, b""
+        self.stdin_thread = threading.Thread(target=self._write, args=(process, self._input), name="MaxUltraChatInput", daemon=True)
+        self.stdout_thread = threading.Thread(target=self._read, args=(process,), name="MaxUltraChatOutput", daemon=True)
+        self.stderr_thread = threading.Thread(target=self._read_errors, args=(process,), name="MaxUltraChatErrors", daemon=True)
         for thread in (self.stdin_thread, self.stdout_thread, self.stderr_thread):
             thread.start()
 
-    def _write(self, data):
+    def _write(self, process, data):
         try:
-            self.process.stdin.write(data)
-            self.process.stdin.close()
+            process.stdin.write(data)
+            process.stdin.close()
         except (OSError, ValueError):
             pass
 
-    def _read(self):
+    def _read(self, process):
         try:
-            for raw in iter(self.process.stdout.readline, b""):
+            for raw in iter(process.stdout.readline, b""):
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("{"):
                     continue
@@ -800,12 +838,23 @@ class AgentRun:
         finally:
             self.events.put({"kind": "_closed"})
 
-    def _read_errors(self):
+    def _read_errors(self, process):
         try:
-            for raw in iter(lambda: self.process.stderr.read(1024), b""):
+            for raw in iter(lambda: process.stderr.read(1024), b""):
                 self.stderr = (self.stderr + raw)[-self.STDERR_LIMIT:]
         except (OSError, ValueError):
             pass
+
+    def _start_again(self):
+        """Start once more for a program that refused a switch; it stopped before the request was sent."""
+        retry = getattr(self.adapter, "retry_older", None)
+        if self.stopped or self.done_seen or retry is None or not self.process.returncode or not retry(self.executable, self.stderr.decode("utf-8", "replace")):
+            return False
+        try:
+            self._start()
+        except (OSError, ValueError):
+            return False
+        return True
 
     def poll(self, limit=200):
         """Return the events read so far; called on the Qt main thread only."""
@@ -825,8 +874,10 @@ class AgentRun:
                         stream.close()
                     except (OSError, ValueError):
                         pass
-                self.finished = True
                 self._close_job()
+                if self._start_again():
+                    break
+                self.finished = True
                 if self.stopped:
                     events.append({"kind": "done", "ok": False, "stopped": True, "error": ""})
                 elif not self.done_seen and self.process.returncode == 0 and getattr(self.adapter, "done_on_exit", False):

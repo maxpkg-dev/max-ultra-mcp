@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -35,6 +36,18 @@ if mode == "answer":
 elif mode == "login":
     sys.stderr.write("Not logged in. Please run /login\n")
     sys.exit(1)
+elif mode == "codex":
+    # Codex 0.167 stops on the switches that came with 0.180, before it reads the request.
+    for switch in ("--web-search", "--effort", "--approvals-reviewer"):
+        if switch in sys.argv:
+            sys.stderr.write("error: unexpected argument '" + switch + "' found\n\n  tip: to pass '" + switch + "' as a value, use '-- " + switch + "'\n")
+            sys.exit(2)
+    say({"type": "thread.started", "thread_id": "old-1"})
+    say({"type": "item.completed", "item": {"id": "i", "type": "agent_message", "text": "Echo: " + prompt.strip()}})
+    say({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
+elif mode == "refuses":
+    sys.stderr.write("error: unexpected argument '--web-search' found\n")
+    sys.exit(2)
 elif mode == "hang":
     say({"type": "system", "subtype": "init", "session_id": "synthetic-2", "mcp_servers": []})
     time.sleep(60)
@@ -378,6 +391,73 @@ class RunTests(unittest.TestCase):
         self.assertEqual(events[-1]["kind"], "done")
         self.assertFalse(events[-1]["ok"])
         self.assertIn("not signed in", events[-1]["error"])
+
+    def test_sign_in_starts_by_full_path(self):
+        # A harmless stand-in for the agent in a folder with a space, started the way the sign-in is, but without a window.
+        folder = pathlib.Path(self.folder.name) / "My Tools & More"
+        folder.mkdir()
+        shim, seen = folder / "claude.cmd", folder / "seen.txt"
+        shim.write_text('@echo %1 %2> "%~dp0seen.txt"\r\n', encoding="ascii")
+        started = []
+
+        def launcher(command, cwd, env, creationflags):
+            started.append(command)
+            self.assertNotIn("CLAUDECODE", env)
+            self.assertEqual(creationflags, subprocess.CREATE_NEW_CONSOLE)
+            return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(agents.start_sign_in(ClaudeCode, str(shim), launcher).wait(20), 0)
+        self.assertEqual(seen.read_text().split(), ["auth", "login"])
+        self.assertEqual(agents.start_sign_in(Codex, str(shim), launcher).wait(20), 0)
+        self.assertEqual(seen.read_text().split(), ["login"])
+
+    def test_older_codex_gets_config_values(self):
+        saved, Codex.older = Codex.older, set()
+        started = []
+
+        def turn(mode, session):
+            def launcher(command, cwd, environment):
+                started.append(command)
+                return start_piped([sys.executable, str(self.script), mode] + command[1:], cwd, environment)
+            codex = Codex()
+            codex.effort = "high"
+            return drain(AgentRun(codex, "codex.exe", "Hello", session, "system", pathlib.Path(self.folder.name) / "chat", launcher=launcher))
+        try:
+            events = turn("codex", "")
+            self.assertEqual(len(started), 2)
+            self.assertTrue(events[-1]["ok"])
+            self.assertEqual([event["kind"] for event in events], ["session", "text", "done"])
+            self.assertIn("Hello", events[1]["text"])
+            self.assertIn("web_search=live", started[1])
+            self.assertIn("model_reasoning_effort=high", started[1])
+            self.assertIn("--approve-for-me", started[1])
+            # The next message goes straight to the form this program understands.
+            self.assertTrue(turn("codex", "old-1")[-1]["ok"])
+            self.assertEqual(len(started), 3)
+            self.assertIn("approvals_reviewer=auto_review", started[2])
+            # A program that refuses both forms is started twice, never in a loop, and its own message is shown.
+            Codex.older, started[:] = set(), []
+            events = turn("refuses", "")
+            self.assertEqual(len(started), 2)
+            self.assertIn("unexpected argument", events[-1]["error"])
+        finally:
+            Codex.older = saved
+
+    def test_codex_from_npm_is_found_next_to_the_desktop_app(self):
+        root = os.path.join(self.folder.name, "Codex User")
+        environment = {"USERPROFILE": root, "LOCALAPPDATA": os.path.join(root, "Local"), "APPDATA": os.path.join(root, "Roaming"), "ProgramW6432": os.path.join(root, "Program Files")}
+        os.makedirs(os.path.join(root, "Program Files", "WindowsApps", "OpenAI.Codex_26.1.0.0_x64__a"))
+        saved = {key: os.environ.get(key) for key in environment}
+        which, agents.shutil.which = agents.shutil.which, lambda name: None
+        os.environ.update(environment)
+        try:
+            self.assertEqual(list(agents.candidates(Codex))[-1], os.path.join(root, "Roaming", "npm", "codex.cmd"))
+        finally:
+            agents.shutil.which = which
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     def test_stop_kills_the_owned_process(self):
         run = self.start("hang")
